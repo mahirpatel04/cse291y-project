@@ -1,0 +1,7 @@
+{
+  "name": "trees",
+  "build": { "dockerfile": "Dockerfile" },
+  "privileged": true,
+  "remoteUser": "root",
+  "postStartCommand": "bash .devcontainer/setup.sh"
+}

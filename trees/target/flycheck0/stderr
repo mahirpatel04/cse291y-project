@@ -1,6 +1,16 @@
-error: expected `.`, `=`
- --> Cargo.toml:8:20
-  |
-8 | serde = { "1.0.229", features = ["derive"] }
-  |                    ^
-  |
+   0.301960541s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="trees"}: cargo::core::compiler::fingerprint: fingerprint dirty for trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees)/Check { test: false }/TargetInner { name_inferred: true, ..: lib_target("trees", ["lib"], "/Users/treja/CSE291Y/cse291y-project/trees/src/lib.rs", Edition2024) }
+   0.302011958s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="trees"}: cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(Stale)
+   0.306613958s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="trees"}: cargo::core::compiler::fingerprint: fingerprint dirty for trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees)/Check { test: true }/TargetInner { name_inferred: true, ..: lib_target("trees", ["lib"], "/Users/treja/CSE291Y/cse291y-project/trees/src/lib.rs", Edition2024) }
+   0.306622791s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="trees"}: cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(Stale)
+   0.306979875s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="client"}: cargo::core::compiler::fingerprint: fingerprint dirty for trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees)/Check { test: false }/TargetInner { name: "client", doc: true, ..: with_path("/Users/treja/CSE291Y/cse291y-project/trees/src/bin/client.rs", Edition2024) }
+   0.306984708s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="client"}: cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(Stale)
+   0.307296250s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="client"}: cargo::core::compiler::fingerprint: fingerprint dirty for trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees)/Check { test: true }/TargetInner { name: "client", doc: true, ..: with_path("/Users/treja/CSE291Y/cse291y-project/trees/src/bin/client.rs", Edition2024) }
+   0.307299791s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="client"}: cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(Stale)
+   0.307602750s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="trees"}: cargo::core::compiler::fingerprint: fingerprint dirty for trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees)/Check { test: false }/TargetInner { name: "trees", doc: true, ..: with_path("/Users/treja/CSE291Y/cse291y-project/trees/src/main.rs", Edition2024) }
+   0.307606125s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="trees"}: cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(Stale)
+   0.307903416s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="trees"}: cargo::core::compiler::fingerprint: fingerprint dirty for trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees)/Check { test: true }/TargetInner { name: "trees", doc: true, ..: with_path("/Users/treja/CSE291Y/cse291y-project/trees/src/main.rs", Edition2024) }
+   0.307907166s  INFO prepare_target{force=false package_id=trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees) target="trees"}: cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(Stale)
+    Checking trees v0.1.0 (/Users/treja/CSE291Y/cse291y-project/trees)
+error: could not compile `trees` (lib) due to 8 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `trees` (lib test) due to 8 previous errors
