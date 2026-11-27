@@ -951,3 +951,288 @@ impl Filesystem for TreesFS {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::Index;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture {
+        state: State,
+        path: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let id = NEXT_STORE.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("trees-test-{}-{id}", std::process::id()));
+            let state = State::new(&path).unwrap();
+            Fixture { state, path }
+        }
+
+        fn forked(data: &[u8]) -> (Self, INodeNo, INodeNo) {
+            let mut fixture = Fixture::new();
+            let state = &mut fixture.state;
+            let attr = new_attr(FileType::RegularFile, 0o644, Owner { uid: 0, gid: 0 }, 0);
+            let parent = state.create_node(INodeNo::ROOT, OsStr::new("file"), attr).unwrap();
+            state.write(parent, 0, data).unwrap();
+            let snapshot = state.fork(INodeNo::ROOT, OsStr::new("child"), 0).unwrap();
+            let child_root = INodeNo(state.snapshots[&snapshot].root.0);
+            let child = state.lookup(child_root, OsStr::new("file")).unwrap().ino;
+            (fixture, parent, child)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    #[test]
+    fn cow_isolation() {
+        let (mut fixture, parent, child) = Fixture::forked(b"base");
+        let state = &mut fixture.state;
+        assert_eq!(state.read(parent, 0, 64).unwrap(), b"base");
+        assert_eq!(state.read(child, 0, 64).unwrap(), b"base");
+
+        state.write(child, 0, b"kid").unwrap();
+        assert_eq!(state.read(parent, 0, 64).unwrap(), b"base");
+        assert_eq!(state.read(child, 0, 64).unwrap(), b"kide");
+
+        state.write(parent, 0, b"parent").unwrap();
+        assert_eq!(state.read(parent, 0, 64).unwrap(), b"parent");
+        assert_eq!(state.read(child, 0, 64).unwrap(), b"kide");
+    }
+
+    fn names(state: &State, dir: INodeNo) -> Vec<Vec<u8>> {
+        state.read_dir(VirtualIno(dir.0)).unwrap().into_keys().collect()
+    }
+
+    #[test]
+    fn cow_isolation_dirs() {
+        let (mut fixture, _, _) = Fixture::forked(b"base");
+        let state = &mut fixture.state;
+        let attr = new_attr(FileType::RegularFile, 0o644, Owner { uid: 0, gid: 0 }, 0);
+        let parent = INodeNo::ROOT;
+        let child = state.lookup(parent, OsStr::new("child")).unwrap().ino;
+        assert_eq!(names(state, parent), [b"child".as_slice(), b"file"]);
+        assert_eq!(names(state, child), [b"file".as_slice()]);
+
+        state.create_node(child, OsStr::new("new"), attr).unwrap();
+        state.rename(child, OsStr::new("file"), child, OsStr::new("moved"), RenameFlags::empty()).unwrap();
+        assert_eq!(names(state, parent), [b"child".as_slice(), b"file"]);
+        assert_eq!(names(state, child), [b"moved".as_slice(), b"new"]);
+
+        state.create_node(parent, OsStr::new("other"), attr).unwrap();
+        state.remove(parent, OsStr::new("file"), Removal::File).unwrap();
+        assert_eq!(names(state, parent), [b"child".as_slice(), b"other"]);
+        assert_eq!(names(state, child), [b"moved".as_slice(), b"new"]);
+        let moved = state.lookup(child, OsStr::new("moved")).unwrap().ino;
+        assert_eq!(state.read(moved, 0, 64).unwrap(), b"base");
+    }
+
+    #[test]
+    fn cow_isolation_attrs() {
+        let (mut fixture, parent, child) = Fixture::forked(b"base");
+        let state = &mut fixture.state;
+        assert_eq!(state.attr(parent).map(|attr| (attr.perm, attr.size)).unwrap(), (0o644, 4));
+        assert_eq!(state.attr(child).map(|attr| (attr.perm, attr.size)).unwrap(), (0o644, 4));
+
+        state.set_attr(child, Some(0o600), None, None, Some(2), None, None).unwrap();
+        assert_eq!(state.attr(parent).map(|attr| (attr.perm, attr.size)).unwrap(), (0o644, 4));
+        assert_eq!(state.attr(child).map(|attr| (attr.perm, attr.size)).unwrap(), (0o600, 2));
+
+        state.set_attr(parent, Some(0o640), None, None, Some(8), None, None).unwrap();
+        assert_eq!(state.attr(parent).map(|attr| (attr.perm, attr.size)).unwrap(), (0o640, 8));
+        assert_eq!(state.attr(child).map(|attr| (attr.perm, attr.size)).unwrap(), (0o600, 2));
+    }
+
+    #[test]
+    fn hardlinks() {
+        let mut fixture = Fixture::new();
+        let state = &mut fixture.state;
+        let root = INodeNo::ROOT;
+        let attr = new_attr(FileType::RegularFile, 0o644, Owner { uid: 0, gid: 0 }, 0);
+        let a = state.create_node(root, OsStr::new("a"), attr).unwrap();
+        state.write(a, 0, b"one").unwrap();
+        let b = state.link(a, root, OsStr::new("b")).unwrap().ino;
+        assert_eq!(a.0, b.0);
+        assert_eq!(state.attr(a).unwrap().nlink, 2);
+
+        state.write(a, 0, b"two").unwrap();
+        assert_eq!(state.read(b, 0, 64).unwrap(), b"two");
+        state.write(b, 0, b"six").unwrap();
+        assert_eq!(state.read(a, 0, 64).unwrap(), b"six");
+
+        state.remove(root, OsStr::new("a"), Removal::File).unwrap();
+        assert!(state.lookup(root, OsStr::new("a")).is_err());
+        assert_eq!(state.read(b, 0, 64).unwrap(), b"six");
+        assert_eq!(state.attr(b).unwrap().nlink, 1);
+    }
+
+    #[test]
+    fn fork_hardlinks() {
+        let mut fixture = Fixture::new();
+        let state = &mut fixture.state;
+        let root = INodeNo::ROOT;
+        let attr = new_attr(FileType::RegularFile, 0o644, Owner { uid: 0, gid: 0 }, 0);
+        let a = state.create_node(root, OsStr::new("a"), attr).unwrap();
+        state.write(a, 0, b"one").unwrap();
+        let b = state.link(a, root, OsStr::new("b")).unwrap().ino;
+        state.fork(root, OsStr::new("child"), 0).unwrap();
+        let child_root = state.lookup(root, OsStr::new("child")).unwrap().ino;
+        let child_a = state.lookup(child_root, OsStr::new("a")).unwrap().ino;
+        let child_b = state.lookup(child_root, OsStr::new("b")).unwrap().ino;
+
+        state.write(child_a, 0, b"two").unwrap();
+        assert_eq!(state.read(child_b, 0, 64).unwrap(), b"two");
+        assert_eq!(state.read(a, 0, 64).unwrap(), b"one");
+        assert_eq!(state.read(b, 0, 64).unwrap(), b"one");
+    }
+
+    #[test]
+    fn cow_truncate() {
+        let (len, cut) = (5 * BLOCK_SIZE / 2, 3 * BLOCK_SIZE / 2);
+        let data: Vec<u8> = (0..len).map(|i| (i % 251 + 1) as u8).collect();
+        let (mut fixture, parent, child) = Fixture::forked(&data);
+        let state = &mut fixture.state;
+
+        state.set_attr(child, None, None, None, Some(cut), None, None).unwrap();
+        state.set_attr(child, None, None, None, Some(len), None, None).unwrap();
+        let mut child_expected = data.clone();
+        child_expected[cut as usize..].fill(0);
+        assert_eq!(state.read(child, 0, u32::MAX).unwrap(), child_expected);
+        assert_eq!(state.read(parent, 0, u32::MAX).unwrap(), data);
+
+        state.set_attr(parent, None, None, None, Some(BLOCK_SIZE / 2), None, None).unwrap();
+        state.set_attr(parent, None, None, None, Some(len), None, None).unwrap();
+        let mut parent_expected = data.clone();
+        parent_expected[(BLOCK_SIZE / 2) as usize..].fill(0);
+        assert_eq!(state.read(parent, 0, u32::MAX).unwrap(), parent_expected);
+        assert_eq!(state.read(child, 0, u32::MAX).unwrap(), child_expected);
+    }
+
+    #[test]
+    fn cow_shares_blocks() {
+        let data: Vec<u8> = (0..10 * BLOCK_SIZE).map(|i| (i % 251 + 1) as u8).collect();
+        let (mut fixture, parent, child) = Fixture::forked(&data);
+        let state = &mut fixture.state;
+        let offsets = |state: &State, ino: INodeNo| -> Vec<Option<u64>> {
+            let inode = state.inode(VirtualIno(ino.0)).unwrap();
+            inode.blocks.iter().map(|block| block.map(|block| block.offset)).collect()
+        };
+        let shared = offsets(state, parent);
+        assert_eq!(offsets(state, child), shared);
+
+        let before = state.store.len;
+        state.write(child, 3 * BLOCK_SIZE + 7, b"x").unwrap();
+        assert_eq!(state.store.len - before, BLOCK_SIZE);
+        assert_eq!(offsets(state, parent), shared);
+        let written = offsets(state, child);
+        let changed: Vec<usize> = (0..shared.len()).filter(|&index| written[index] != shared[index]).collect();
+        assert_eq!(changed, [3]);
+    }
+
+    #[test]
+    #[ignore = "remap allocates a backing inode on every mutation and never frees the old one"]
+    fn unshared_writes_reuse_backing_inode() {
+        let mut fixture = Fixture::new();
+        let state = &mut fixture.state;
+        let attr = new_attr(FileType::RegularFile, 0o644, Owner { uid: 0, gid: 0 }, 0);
+        let file = state.create_node(INodeNo::ROOT, OsStr::new("file"), attr).unwrap();
+        let before = state.inodes.len();
+        for offset in 0..8 {
+            state.write(file, offset, b"x").unwrap();
+        }
+        assert_eq!(state.inodes.len(), before);
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Write { tree: Index, file: Index, offset: u64, data: Vec<u8> },
+        Truncate { tree: Index, file: Index, size: u64 },
+        Fork { tree: Index },
+    }
+
+    struct Tree {
+        snapshot: SnapshotID,
+        files: Vec<INodeNo>,
+        contents: Vec<Vec<u8>>,
+    }
+
+    const NAMES: [&str; 2] = ["a", "b"];
+
+    fn op() -> impl Strategy<Value = Op> {
+        let span = 3 * BLOCK_SIZE;
+        prop_oneof![
+            4 => (any::<Index>(), any::<Index>(), 0..span, vec(1..=u8::MAX, 1..2 * BLOCK_SIZE as usize))
+                .prop_map(|(tree, file, offset, data)| Op::Write { tree, file, offset, data }),
+            2 => (any::<Index>(), any::<Index>(), 0..span)
+                .prop_map(|(tree, file, size)| Op::Truncate { tree, file, size }),
+            1 => any::<Index>().prop_map(|tree| Op::Fork { tree }),
+        ]
+    }
+
+    fn apply(state: &mut State, trees: &mut Vec<Tree>, op: Op) {
+        match op {
+            Op::Write { tree, file, offset, data } => {
+                let tree = &mut trees[tree.index(trees.len())];
+                let file = file.index(NAMES.len());
+                state.write(tree.files[file], offset, &data).unwrap();
+                let (start, end) = (offset as usize, offset as usize + data.len());
+                let model = &mut tree.contents[file];
+                model.resize(model.len().max(end), 0);
+                model[start..end].copy_from_slice(&data);
+            }
+            Op::Truncate { tree, file, size } => {
+                let tree = &mut trees[tree.index(trees.len())];
+                let file = file.index(NAMES.len());
+                state.set_attr(tree.files[file], None, None, None, Some(size), None, None).unwrap();
+                tree.contents[file].resize(size as usize, 0);
+            }
+            Op::Fork { tree } => {
+                let source = &trees[tree.index(trees.len())];
+                let (parent, contents) = (source.snapshot, source.contents.clone());
+                let name = format!("fork{}", trees.len());
+                let snapshot = state.fork(INodeNo::ROOT, OsStr::new(&name), parent).unwrap();
+                let root = state.lookup(INodeNo::ROOT, OsStr::new(&name)).unwrap().ino;
+                let files = NAMES
+                    .iter()
+                    .map(|name| state.lookup(root, OsStr::new(name)).unwrap().ino)
+                    .collect();
+                trees.push(Tree { snapshot, files, contents });
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn matches_model(ops in vec(op(), 1..48)) {
+            let mut fixture = Fixture::new();
+            let state = &mut fixture.state;
+            let attr = new_attr(FileType::RegularFile, 0o644, Owner { uid: 0, gid: 0 }, 0);
+            let files = NAMES
+                .iter()
+                .map(|name| state.create_node(INodeNo::ROOT, OsStr::new(name), attr).unwrap())
+                .collect();
+            let mut trees = vec![Tree { snapshot: 0, files, contents: vec![Vec::new(); NAMES.len()] }];
+            for op in ops {
+                apply(state, &mut trees, op);
+                for tree in &trees {
+                    for (&ino, model) in tree.files.iter().zip(&tree.contents) {
+                        prop_assert_eq!(&state.read(ino, 0, u32::MAX).unwrap(), model);
+                        prop_assert_eq!(state.attr(ino).unwrap().size, model.len() as u64);
+                    }
+                }
+            }
+        }
+    }
+}
