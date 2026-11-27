@@ -197,8 +197,8 @@ fn entry_name(name: &OsStr) -> Result<Vec<u8>> {
     }
 }
 
-fn perm(mode: u32, umask: u32) -> u16 {
-    (mode & !umask & 0o7777) as u16
+fn new_perm(mode: u32, umask: u32) -> u16 {
+    (mode & !S_IFMT & !umask) as u16
 }
 
 fn kind_of(mode: u32) -> Result<FileType> {
@@ -616,7 +616,7 @@ impl State {
         }
         let now = SystemTime::now();
         let attr = self.attr_mut(vino)?;
-        attr.perm = mode.map_or(attr.perm, |mode| (mode & 0o7777) as u16);
+        attr.perm = mode.map_or(attr.perm, |mode| new_perm(mode, 0));
         attr.uid = uid.unwrap_or(attr.uid);
         attr.gid = gid.unwrap_or(attr.gid);
         attr.atime = atime.map_or(attr.atime, |time| resolve_time(time, now));
@@ -747,7 +747,7 @@ impl Filesystem for TreesFS {
             Ok(kind) => kind,
             Err(err) => return reply.error(err),
         };
-        let attr = new_attr(kind, perm(mode, umask), owner, rdev);
+        let attr = new_attr(kind, new_perm(mode, umask), owner, rdev);
         match state.create_node(parent, name, attr).and_then(|ino| state.attr(ino)) {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
             Err(err) => reply.error(err),
@@ -767,7 +767,7 @@ impl Filesystem for TreesFS {
         let Ok(mut state) = self.state.lock() else {
             return reply.error(Errno::EIO);
         };
-        let attr = new_attr(FileType::Directory, perm(mode, umask), owner, 0);
+        let attr = new_attr(FileType::Directory, new_perm(mode, umask), owner, 0);
         match state.create_node(parent, name, attr).and_then(|ino| state.attr(ino)) {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
             Err(err) => reply.error(err),
@@ -918,7 +918,7 @@ impl Filesystem for TreesFS {
         let Ok(mut state) = self.state.lock() else {
             return reply.error(Errno::EIO);
         };
-        let attr = new_attr(FileType::RegularFile, perm(mode, umask), owner, 0);
+        let attr = new_attr(FileType::RegularFile, new_perm(mode, umask), owner, 0);
         match state.create_node(parent, name, attr).and_then(|ino| state.attr(ino)) {
             Ok(attr) => reply.created(&TTL, &attr, Generation(0), FileHandle(0), FopenFlags::empty()),
             Err(err) => reply.error(err),
@@ -950,6 +950,4 @@ impl Filesystem for TreesFS {
             Err(err) => reply.error(err),
         }
     }
-
-    // need more functions here
 }
