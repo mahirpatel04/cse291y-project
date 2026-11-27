@@ -14,7 +14,7 @@ use super::comms::{AgentRes, CommsErr, Req, Res};
 pub struct Manager {
     virtual_path: Arc<Path>,
     snapshot_dir: PathBuf, // same btrfs fs as virtual_path
-    sccache_dir: PathBuf,
+    sccache_dir: Arc<Path>,
     agents: HashMap<String, Agent>,
     listener: UnixListener,
 }
@@ -32,7 +32,7 @@ impl Manager {
         Ok(Self {
             virtual_path: virtual_path.into(),
             snapshot_dir,
-            sccache_dir,
+            sccache_dir: sccache_dir.into(),
             agents: HashMap::new(),
             listener,
         })

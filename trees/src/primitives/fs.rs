@@ -1183,7 +1183,8 @@ mod tests {
     fn apply(state: &mut State, trees: &mut Vec<Tree>, op: Op) {
         match op {
             Op::Write { tree, file, offset, data } => {
-                let tree = &mut trees[tree.index(trees.len())];
+                let index = tree.index(trees.len());
+                let tree = &mut trees[index];
                 let file = file.index(NAMES.len());
                 state.write(tree.files[file], offset, &data).unwrap();
                 let (start, end) = (offset as usize, offset as usize + data.len());
@@ -1192,7 +1193,8 @@ mod tests {
                 model[start..end].copy_from_slice(&data);
             }
             Op::Truncate { tree, file, size } => {
-                let tree = &mut trees[tree.index(trees.len())];
+                let index = tree.index(trees.len());
+                let tree = &mut trees[index];
                 let file = file.index(NAMES.len());
                 state.set_attr(tree.files[file], None, None, None, Some(size), None, None).unwrap();
                 tree.contents[file].resize(size as usize, 0);
