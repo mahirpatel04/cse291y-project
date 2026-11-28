@@ -1,5 +1,5 @@
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use fuser::{
@@ -61,9 +61,6 @@ type Result<T> = std::result::Result<T, Errno>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct VirtualIno(u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct BackingIno(u64);
-
 pub type SnapshotID = u64;
 
 const BLOCK_SIZE: u64 = 4096;
@@ -88,9 +85,29 @@ pub struct ForkRequest {
 
 pub const TREES_FORK: u32 = libc::_IOWR::<ForkRequest>(b't' as u32, 1) as u32;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct Block {
     offset: u64, // use pread/pwrite here to access the underlying filesystem via file
+    len: u64,
+    alloc: Arc<Allocator>,
+}
+
+impl Block {
+    fn new(alloc: &Arc<Allocator>, len: u64) -> Self {
+        Block { offset: alloc.take(len), len, alloc: Arc::clone(alloc) }
+    }
+}
+
+impl Clone for Block {
+    fn clone(&self) -> Self {
+        Block::new(&self.alloc, self.len)
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        self.alloc.give(self.offset, self.len)
+    }
 }
 
 fn new_attr(kind: FileType, perm: u16, owner: Owner, rdev: u32) -> FileAttr {
@@ -144,12 +161,12 @@ struct Snapshot {
 struct InodeBlock {
     attr: FileAttr,
     // store vec blocks?
-    blocks: Vec<Option<Block>>,
+    blocks: Vec<Option<Arc<Block>>>,
 }
 
 struct Store {
     file: File,
-    len: u64,
+    alloc: Arc<Allocator>,
 }
 
 impl Store {
@@ -157,11 +174,91 @@ impl Store {
         Ok(self.file.read_exact_at(buf, block.offset + within)?)
     }
 
-    fn append(&mut self, data: &[u8]) -> Result<Block> {
-        let block = Block { offset: self.len };
-        self.file.write_all_at(data, block.offset)?;
-        self.len += BLOCK_SIZE;
-        Ok(block)
+    fn write(&self, block: &Block, data: &[u8]) -> Result<()> {
+        Ok(self.file.write_all_at(data, block.offset)?)
+    }
+
+    fn block(&self, len: u64) -> Block {
+        Block::new(&self.alloc, len)
+    }
+}
+
+#[derive(Debug, Default)]
+struct FreeRanges {
+    by_offset: BTreeMap<u64, u64>,
+    by_size: BTreeSet<(u64, u64)>,
+    end: u64,
+}
+
+impl FreeRanges {
+    fn insert(&mut self, offset: u64, len: u64) {
+        self.by_offset.insert(offset, len);
+        self.by_size.insert((len, offset));
+    }
+
+    fn remove(&mut self, offset: u64, len: u64) {
+        self.by_offset.remove(&offset);
+        self.by_size.remove(&(len, offset));
+    }
+
+    fn take(&mut self, len: u64) -> u64 {
+        match self.by_size.range((len, 0)..).next().copied() {
+            Some((size, offset)) => {
+                self.remove(offset, size);
+                match size - len {
+                    0 => (),
+                    rest => self.insert(offset + len, rest),
+                }
+                offset
+            }
+            None => {
+                let offset = self.end;
+                self.end += len;
+                offset
+            }
+        }
+    }
+
+    fn give(&mut self, offset: u64, len: u64) {
+        let before = self.by_offset.range(..offset).next_back().map(|(&start, &size)| (start, size));
+        let start = match before {
+            Some((start, size)) if start + size == offset => {
+                self.remove(start, size);
+                start
+            }
+            _ => offset,
+        };
+        let after = offset + len;
+        let end = match self.by_offset.get(&after).copied() {
+            Some(size) => {
+                self.remove(after, size);
+                after + size
+            }
+            None => after,
+        };
+        match end == self.end {
+            true => self.end = start,
+            false => self.insert(start, end - start),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Allocator {
+    ranges: Mutex<FreeRanges>,
+}
+
+impl Allocator {
+    fn ranges(&self) -> MutexGuard<'_, FreeRanges> {
+        self.ranges.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self, len: u64) -> u64 {
+        self.ranges().take(len)
+    }
+
+    fn give(&self, offset: u64, len: u64) {
+        self.ranges().give(offset, len)
     }
 }
 
@@ -177,16 +274,14 @@ pub struct TreesFS {
 
 struct State {
     snapshots: BTreeMap<SnapshotID, Snapshot>,
-    inode_mappings: HashMap<VirtualIno, BackingIno>, // virtual inode -> backing inodes
+    inode_mappings: Mappings, // virtual inode -> backing inodes
     // why indirection for these inodes?
     // we need to clone our "virtual inodes" when an agent makes a new directory it still needs to make new "inodes"
     // but we can lazily allocate the fuse inodes until something maeks an actual change
     // this is the cow part (along with the blocks part)
-    inodes: HashMap<BackingIno, InodeBlock>, // real inode -> real inode block?
     store: Store,
     next_snapshot: SnapshotID,
     next_vino: u64,
-    next_backing: u64,
 }
 
 fn entry_name(name: &OsStr) -> Result<Vec<u8>> {
@@ -245,16 +340,37 @@ fn spans(offset: u64, len: usize) -> impl Iterator<Item = Span> {
     })
 }
 
-fn write_block(store: &mut Store, slot: &mut Option<Block>, within: u64, chunk: &[u8]) -> Result<()> {
+fn write_block(store: &Store, slot: &mut Option<Arc<Block>>, within: u64, chunk: &[u8]) -> Result<()> {
     let mut buf = vec![0; BLOCK_SIZE as usize];
-    match *slot {
-        Some(block) if (chunk.len() as u64) < BLOCK_SIZE => store.read(&block, 0, &mut buf)?,
+    match slot {
+        Some(block) if (chunk.len() as u64) < BLOCK_SIZE => store.read(block, 0, &mut buf)?,
         _ => (),
     }
     let start = within as usize;
     buf[start..start + chunk.len()].copy_from_slice(chunk);
-    *slot = Some(store.append(&buf)?);
-    Ok(())
+    let block = slot.get_or_insert_with(|| Arc::new(store.block(BLOCK_SIZE)));
+    store.write(Arc::make_mut(block), &buf)
+}
+
+#[derive(Default)]
+struct Mappings(HashMap<VirtualIno, Arc<InodeBlock>>);
+
+impl Mappings {
+    fn get(&self, vino: VirtualIno) -> Result<&InodeBlock> {
+        self.0.get(&vino).map(Arc::as_ref).ok_or(Errno::ENOENT)
+    }
+
+    fn share(&self, vino: VirtualIno) -> Result<Arc<InodeBlock>> {
+        self.0.get(&vino).map(Arc::clone).ok_or(Errno::ENOENT)
+    }
+
+    fn insert(&mut self, vino: VirtualIno, inode: Arc<InodeBlock>) {
+        self.0.insert(vino, inode);
+    }
+
+    fn remap(&mut self, vino: VirtualIno) -> Result<&mut InodeBlock> {
+        self.0.get_mut(&vino).map(Arc::make_mut).ok_or(Errno::ENOENT)
+    }
 }
 
 impl State {
@@ -276,15 +392,13 @@ impl State {
         };
         let mut fs = State {
             snapshots: BTreeMap::from([(root.id, root)]),
-            inode_mappings: HashMap::new(),
-            inodes: HashMap::new(),
-            store: Store { file, len: 0 },
+            inode_mappings: Mappings::default(),
+            store: Store { file, alloc: Arc::default() },
             next_snapshot: 1,
             next_vino: root_vino.0 + 1,
-            next_backing: 0,
         };
-        fs.insert_inode(root_vino, new_attr(FileType::Directory, 0o755, owner, 0))
-            .map_err(|err| io::Error::from_raw_os_error(err.code()))?;
+        let root_attr = new_attr(FileType::Directory, 0o755, owner, 0);
+        fs.inode_mappings.insert(root_vino, Arc::new(InodeBlock { attr: root_attr, blocks: Vec::new() }));
         Ok(fs)
     }
 
@@ -317,11 +431,12 @@ impl State {
             Some(&fresh) => return Ok(fresh),
             None => (),
         }
-        let backing = *self.inode_mappings.get(&vino).ok_or(Errno::ENOENT)?;
+        let backing = self.inode_mappings.share(vino)?;
+        let kind = backing.attr.kind;
         let fresh = self.fresh_vino();
         seen.insert(vino, fresh);
         self.inode_mappings.insert(fresh, backing);
-        match self.inodes.get(&backing).ok_or(Errno::EIO)?.attr.kind {
+        match kind {
             FileType::Directory => {
                 let mut entries = self.read_dir(vino)?;
                 for entry in entries.values_mut() {
@@ -334,40 +449,17 @@ impl State {
         Ok(fresh)
     }
 
-    fn insert_inode(&mut self, vino: VirtualIno, attr: FileAttr) -> Result<()> {
-        let backing = BackingIno(self.next_backing);
-        self.next_backing += 1;
-        self.inodes.insert(backing, InodeBlock { attr, blocks: Vec::new() });
-        self.inode_mappings.insert(vino, backing);
-        Ok(())
-    }
-
-    fn inode(&self, vino: VirtualIno) -> Result<&InodeBlock> {
-        let backing = self.inode_mappings.get(&vino).ok_or(Errno::ENOENT)?;
-        self.inodes.get(backing).ok_or(Errno::EIO)
-    }
-
-    fn remap(&mut self, vino: VirtualIno) -> Result<BackingIno> {
-        let copy = self.inode(vino)?.clone();
-        let fresh = BackingIno(self.next_backing);
-        self.next_backing += 1;
-        self.inodes.insert(fresh, copy);
-        self.inode_mappings.insert(vino, fresh);
-        Ok(fresh)
-    }
-
     fn attr_mut(&mut self, vino: VirtualIno) -> Result<&mut FileAttr> {
-        let backing = self.remap(vino)?;
-        self.inodes.get_mut(&backing).map(|inode| &mut inode.attr).ok_or(Errno::EIO)
+        self.inode_mappings.remap(vino).map(|inode| &mut inode.attr)
     }
 
     fn attr(&self, ino: INodeNo) -> Result<FileAttr> {
-        let attr = self.inode(VirtualIno(ino.0))?.attr;
+        let attr = self.inode_mappings.get(VirtualIno(ino.0))?.attr;
         Ok(FileAttr { ino, blocks: attr.size.div_ceil(512), ..attr })
     }
 
     fn read_data(&self, vino: VirtualIno, offset: u64, len: u64) -> Result<Vec<u8>> {
-        let inode = self.inode(vino)?;
+        let inode = self.inode_mappings.get(vino)?;
         let end = inode.attr.size.min(offset.saturating_add(len));
         let mut out = vec![0; end.saturating_sub(offset) as usize];
         for span in spans(offset, out.len()) {
@@ -381,13 +473,12 @@ impl State {
 
     fn write_data(&mut self, vino: VirtualIno, offset: u64, data: &[u8]) -> Result<()> {
         let end = offset.checked_add(data.len() as u64).ok_or(Errno::EFBIG)?;
-        let backing = self.remap(vino)?;
-        let inode = self.inodes.get_mut(&backing).ok_or(Errno::EIO)?;
+        let inode = self.inode_mappings.remap(vino)?;
         let needed = inode.blocks.len().max(end.div_ceil(BLOCK_SIZE) as usize);
         inode.blocks.resize(needed, None);
         for span in spans(offset, data.len()) {
             let chunk = &data[span.range];
-            write_block(&mut self.store, &mut inode.blocks[span.index], span.within, chunk)?;
+            write_block(&self.store, &mut inode.blocks[span.index], span.within, chunk)?;
         }
         let now = SystemTime::now();
         inode.attr.size = inode.attr.size.max(end);
@@ -397,14 +488,13 @@ impl State {
     }
 
     fn truncate(&mut self, vino: VirtualIno, size: u64) -> Result<()> {
-        let backing = self.remap(vino)?;
-        let inode = self.inodes.get_mut(&backing).ok_or(Errno::EIO)?;
+        let inode = self.inode_mappings.remap(vino)?;
         inode.blocks.truncate(size.div_ceil(BLOCK_SIZE) as usize);
         let tail = size % BLOCK_SIZE;
         match inode.blocks.get_mut((size / BLOCK_SIZE) as usize) {
             Some(slot) if tail > 0 && slot.is_some() => {
                 let zeros = vec![0; (BLOCK_SIZE - tail) as usize];
-                write_block(&mut self.store, slot, tail, &zeros)?
+                write_block(&self.store, slot, tail, &zeros)?
             }
             _ => (),
         }
@@ -416,7 +506,7 @@ impl State {
     }
 
     fn read_dir(&self, vino: VirtualIno) -> Result<Directory> {
-        let inode = self.inode(vino)?;
+        let inode = self.inode_mappings.get(vino)?;
         match inode.attr.kind {
             FileType::Directory => (),
             _ => return Err(Errno::ENOTDIR),
@@ -429,16 +519,11 @@ impl State {
 
     fn write_dir(&mut self, vino: VirtualIno, dir: &Directory) -> Result<()> {
         let bytes = postcard::to_allocvec(dir).map_err(|_| Errno::EIO)?;
-        let backing = self.remap(vino)?;
-        let inode = self.inodes.get_mut(&backing).ok_or(Errno::EIO)?;
-        inode.blocks = bytes
-            .chunks(BLOCK_SIZE as usize)
-            .map(|chunk| {
-                let mut buf = vec![0; BLOCK_SIZE as usize];
-                buf[..chunk.len()].copy_from_slice(chunk);
-                self.store.append(&buf).map(Some)
-            })
-            .collect::<Result<_>>()?;
+        let inode = self.inode_mappings.remap(vino)?;
+        inode.blocks.resize(bytes.len().div_ceil(BLOCK_SIZE as usize), None);
+        for (slot, chunk) in inode.blocks.iter_mut().zip(bytes.chunks(BLOCK_SIZE as usize)) {
+            write_block(&self.store, slot, 0, chunk)?;
+        }
         let now = SystemTime::now();
         inode.attr.size = bytes.len() as u64;
         inode.attr.mtime = now;
@@ -475,7 +560,7 @@ impl State {
             return Err(Errno::EEXIST);
         };
         let vino = self.fresh_vino();
-        self.insert_inode(vino, attr)?;
+        self.inode_mappings.insert(vino, Arc::new(InodeBlock { attr, blocks: Vec::new() }));
         slot.insert(DirEntry { ino: vino, kind: attr.kind });
         self.write_dir(dir, &entries)?;
         match attr.kind {
@@ -580,7 +665,7 @@ impl State {
 
     fn link(&mut self, target: INodeNo, newparent: INodeNo, newname: &OsStr) -> Result<FileAttr> {
         let (vino, dir) = (VirtualIno(target.0), VirtualIno(newparent.0));
-        let kind = self.inode(vino)?.attr.kind;
+        let kind = self.inode_mappings.get(vino)?.attr.kind;
         match kind {
             FileType::Directory => return Err(Errno::EPERM),
             _ => (),
@@ -608,7 +693,7 @@ impl State {
         mtime: Option<TimeOrNow>,
     ) -> Result<FileAttr> {
         let vino = VirtualIno(target.0);
-        match (size, self.inode(vino)?.attr.kind) {
+        match (size, self.inode_mappings.get(vino)?.attr.kind) {
             (None, _) => (),
             (Some(size), FileType::RegularFile) => self.truncate(vino, size)?,
             (Some(_), FileType::Directory) => return Err(Errno::EISDIR),
@@ -627,7 +712,7 @@ impl State {
 
     fn read(&self, target: INodeNo, offset: u64, size: u32) -> Result<Vec<u8>> {
         let vino = VirtualIno(target.0);
-        match self.inode(vino)?.attr.kind {
+        match self.inode_mappings.get(vino)?.attr.kind {
             FileType::Directory => Err(Errno::EISDIR),
             _ => self.read_data(vino, offset, size as u64),
         }
@@ -635,7 +720,7 @@ impl State {
 
     fn write(&mut self, target: INodeNo, offset: u64, data: &[u8]) -> Result<u32> {
         let vino = VirtualIno(target.0);
-        match self.inode(vino)?.attr.kind {
+        match self.inode_mappings.get(vino)?.attr.kind {
             FileType::Directory => Err(Errno::EISDIR),
             _ => self.write_data(vino, offset, data).map(|()| data.len() as u32),
         }
@@ -643,7 +728,7 @@ impl State {
 
     fn readlink(&self, target: INodeNo) -> Result<Vec<u8>> {
         let vino = VirtualIno(target.0);
-        let inode = self.inode(vino)?;
+        let inode = self.inode_mappings.get(vino)?;
         match inode.attr.kind {
             FileType::Symlink => self.read_data(vino, 0, inode.attr.size),
             _ => Err(Errno::EINVAL),
@@ -1125,7 +1210,7 @@ mod tests {
         let (mut fixture, parent, child) = Fixture::forked(&data);
         let state = &mut fixture.state;
         let offsets = |state: &State, ino: INodeNo| -> Vec<Option<u64>> {
-            let inode = state.inode(VirtualIno(ino.0)).unwrap();
+            let inode = state.inode_mappings.get(VirtualIno(ino.0)).unwrap();
             inode.blocks.iter().map(|block| block.map(|block| block.offset)).collect()
         };
         let shared = offsets(state, parent);
