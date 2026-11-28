@@ -1,1 +1,0 @@
-{"rustc":6560579996391851404,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[17989731678791879549,"build_script_build",false,761563497483115854]],"local":[{"RerunIfChanged":{"output":"aarch64-unknown-linux-gnu/debug/build/getrandom-4ee585e64864cc98/output","paths":["build.rs"]}}],"rustflags":[],"config":0,"compile_kind":0}
