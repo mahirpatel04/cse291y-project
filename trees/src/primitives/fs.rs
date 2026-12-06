@@ -68,6 +68,7 @@ const BLOCK_SIZE: u64 = 4096;
 const NAME_MAX: usize = 255;
 const TTL: Duration = Duration::from_secs(1);
 const THREADS: usize = 4;
+const WRITEBACK_CACHE: bool = false;
 
 const S_IFMT: u32 = libc::S_IFMT as u32;
 const S_IFREG: u32 = libc::S_IFREG as u32;
@@ -925,7 +926,9 @@ impl Filesystem for TreesFS {
     // The kernel merges small writes into large ones. Dirty pages can reach us late, so
     // callers flush the mount (syncfs) before forking it.
     fn init(&mut self, _req: &Request, config: &mut KernelConfig) -> io::Result<()> {
-        let _ = config.add_capabilities(InitFlags::FUSE_WRITEBACK_CACHE);
+        if WRITEBACK_CACHE {
+            let _ = config.add_capabilities(InitFlags::FUSE_WRITEBACK_CACHE);
+        }
         Ok(())
     }
 

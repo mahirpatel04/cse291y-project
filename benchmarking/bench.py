@@ -113,6 +113,8 @@ def extract(
 ARMS = {
     "git": {"sccache": False, "fuse": False},
     "git-sccache": {"sccache": True, "fuse": False},
+    # sccache refuses incremental compiles, so this is git with every crate cacheable.
+    "git-sccache-noinc": {"sccache": True, "fuse": False, "env": {"CARGO_INCREMENTAL": "0"}},
     "fuse": {"sccache": True, "fuse": True},
 }
 WT = Path("/work/wt")
@@ -174,6 +176,7 @@ def setup(arm: str, repo: Path, build: str, names: list[str] = ()) -> tuple[Path
             "RUSTC_WRAPPER": "sccache",
             "SCCACHE_DIR": str(SCCACHE),
             "SCCACHE_BASEDIRS": ":".join(map(str, [*workspaces, root])),
+            **ARMS[arm].get("env", {}),
         }
     if not ARMS[arm]["fuse"]:
         shell(repo, build, env)
@@ -246,6 +249,15 @@ def _sample_peak(stop: threading.Event, peak: dict[str, int], disk: bool) -> Non
             peak["disk"] = max(peak["disk"], du_bytes(WT))
 
 
+def sccache_stats(env: dict, zero: bool = False) -> dict:
+    """The sccache server's counters (hits, misses, uncacheable calls by reason); zero them after."""
+    run = lambda *args: subprocess.run(["sccache", *args], env={**os.environ, **env}, capture_output=True, text=True, check=True)
+    stats = json.loads(run("--show-stats", "--stats-format", "json").stdout)["stats"]
+    if zero:
+        run("--zero-stats")
+    return stats
+
+
 def replay(arm: str, trace: Path, out: Path, repo: Path = Path("/work/ra")) -> dict:
     spec = json.loads(trace.read_text())
     fuse, sccache = ARMS[arm]["fuse"], ARMS[arm]["sccache"]
@@ -257,6 +269,7 @@ def replay(arm: str, trace: Path, out: Path, repo: Path = Path("/work/ra")) -> d
         if fuse:
             _hide_forks(root, [sub["name"] for sub in subs])
             ops_setup = dump_stats(root, Path("/tmp/treesfs-ops-setup.json"))
+        sccache_setup = sccache_stats(env, zero=True) if sccache else None
         store_before = store_bytes() if fuse else 0
         sccache_before = du_bytes(SCCACHE)
         memory_peak_setup = _cgroup("memory.peak")
@@ -276,6 +289,7 @@ def replay(arm: str, trace: Path, out: Path, repo: Path = Path("/work/ra")) -> d
         stop.set()
         sampler.join()
         ops_timed = dump_stats(root, Path("/tmp/treesfs-ops-timed.json")) if fuse else None
+        sccache_timed = sccache_stats(env) if sccache else None
         errors = [f"{r['name']}: {r['error']}" for r in results if "error" in r]
         if errors:
             raise ReplayError("; ".join(errors))
@@ -297,6 +311,7 @@ def replay(arm: str, trace: Path, out: Path, repo: Path = Path("/work/ra")) -> d
                 "sccache_growth": du_bytes(SCCACHE) - sccache_before if sccache else None,
             },
             "treesfs_ops": {"setup": ops_setup, "timed": ops_timed} if fuse else None,
+            "sccache_stats": {"setup": sccache_setup, "timed": sccache_timed} if sccache else None,
             "memory": {
                 "anon_peak": max(peak["anon"], _anon_bytes()),
                 "cgroup_peak_setup": None if memory_peak_setup is None else int(memory_peak_setup),
@@ -373,6 +388,15 @@ def summarize(results: Path) -> str:
             calls = get("calls")
             lines.append(f"| {op} | {calls:.0f} | {get('held_ns') / 1e9:.2f} | {get('wait_ns') / 1e9:.2f} | "
                          f"{get('held_ns') / 1e3 / calls if calls else 0:.1f} |")
+    cached = [(arm, r) for arm, rs in runs.items() for r in rs if r.get("sccache_stats")]
+    if cached:
+        lines += ["", "sccache (per run; setup = untimed root build, timed = the subagents)", "",
+                  "| arm | phase | compile requests | hits | misses | not cacheable (reasons) |", "|---|---|---|---|---|---|"]
+        for arm, r in cached:
+            for phase, st in r["sccache_stats"].items():
+                reasons = ", ".join(f"{k}: {v}" for k, v in sorted(st["not_cached"].items(), key=lambda kv: -kv[1]))
+                lines.append(f"| {arm} | {phase} | {st['compile_requests']} | {sum(st['cache_hits']['counts'].values())} | "
+                             f"{sum(st['cache_misses']['counts'].values())} | {st['requests_not_cacheable']} ({reasons or '–'}) |")
     tools = sorted({op["tool"] for rs in runs.values() for r in rs for sub in r["subagents"] for op in sub["ops"]})
     lines += ["", "Median per-call latency (ms)", "", "| tool | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
     for tool in tools:
