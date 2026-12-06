@@ -7,13 +7,14 @@ use std::ops::{Deref, DerefMut, Range};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use fuser::{
     BackgroundSession, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
-    Generation, INodeNo, LockOwner, MountOption, OpenFlags, Owner, RenameFlags, ReplyAttr,
-    ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyWrite, Request,
+    Generation, INodeNo, InitFlags, KernelConfig, LockOwner, MountOption, OpenFlags, Owner,
+    RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
+    ReplyOpen, ReplyWrite, Request,
     TimeOrNow, WriteFlags,
 };
 use bytemuck::{Pod, Zeroable};
@@ -66,6 +67,7 @@ pub type SnapshotID = u64;
 const BLOCK_SIZE: u64 = 4096;
 const NAME_MAX: usize = 255;
 const TTL: Duration = Duration::from_secs(1);
+const THREADS: usize = 4;
 
 const S_IFMT: u32 = libc::S_IFMT as u32;
 const S_IFREG: u32 = libc::S_IFREG as u32;
@@ -124,15 +126,15 @@ struct OpStats {
 
 type OpTable = BTreeMap<Op, OpStats>;
 
-struct Held<'a> {
-    state: MutexGuard<'a, State>,
+struct Held<'a, G> {
+    state: G,
     op: Op,
     wait: Duration,
     acquired: Instant,
     stats: &'a Mutex<OpTable>,
 }
 
-impl Deref for Held<'_> {
+impl<G: Deref<Target = State>> Deref for Held<'_, G> {
     type Target = State;
 
     fn deref(&self) -> &State {
@@ -140,13 +142,13 @@ impl Deref for Held<'_> {
     }
 }
 
-impl DerefMut for Held<'_> {
+impl<G: DerefMut<Target = State>> DerefMut for Held<'_, G> {
     fn deref_mut(&mut self) -> &mut State {
         &mut self.state
     }
 }
 
-impl Drop for Held<'_> {
+impl<G> Drop for Held<'_, G> {
     fn drop(&mut self) {
         let held = self.acquired.elapsed();
         match self.stats.lock() {
@@ -370,7 +372,9 @@ pub struct TreesFS {
 
     // global mapping from inode to virtual block
     // inode_block_mappings: HashMap<INode, Block>
-    state: Mutex<State>,
+    // Shared for operations that leave the tree's structure alone (data goes through each
+    // inode's own mutex); exclusive for the rest.
+    state: RwLock<State>,
 
     // keep track of snapshots
     stats: Mutex<OpTable>,
@@ -835,7 +839,7 @@ impl State {
         }
     }
 
-    fn write(&mut self, target: INodeNo, offset: u64, data: &[u8]) -> Result<u32> {
+    fn write(&self, target: INodeNo, offset: u64, data: &[u8]) -> Result<u32> {
         let vino = self.inode_mappings.resolve(VirtualIno(target.0))?;
         let kind = vino.inode().attr.kind;
         match kind {
@@ -863,12 +867,18 @@ impl State {
 
 impl TreesFS {
     pub fn new(store_path: &Path) -> io::Result<Self> {
-        Ok(TreesFS { state: Mutex::new(State::new(store_path)?), stats: Mutex::default() })
+        Ok(TreesFS { state: RwLock::new(State::new(store_path)?), stats: Mutex::default() })
     }
 
-    fn lock(&self, op: Op) -> std::result::Result<Held<'_>, PoisonError<MutexGuard<'_, State>>> {
+    fn shared(&self, op: Op) -> std::result::Result<Held<'_, RwLockReadGuard<'_, State>>, ()> {
         let start = Instant::now();
-        let state = self.state.lock()?;
+        let state = self.state.read().map_err(|_| ())?;
+        Ok(Held { state, op, wait: start.elapsed(), acquired: Instant::now(), stats: &self.stats })
+    }
+
+    fn lock(&self, op: Op) -> std::result::Result<Held<'_, RwLockWriteGuard<'_, State>>, ()> {
+        let start = Instant::now();
+        let state = self.state.write().map_err(|_| ())?;
         Ok(Held { state, op, wait: start.elapsed(), acquired: Instant::now(), stats: &self.stats })
     }
 
@@ -905,11 +915,25 @@ impl TreesFS {
     pub fn mount(self, mountpoint: &Path) -> io::Result<BackgroundSession> {
         let mut config = Config::default();
         config.mount_options = vec![MountOption::FSName("trees".into()), MountOption::DefaultPermissions];
+        config.n_threads = Some(THREADS);
+        config.clone_fd = true;
         fuser::spawn_mount(self, mountpoint, &config)
     }
 }
 
 impl Filesystem for TreesFS {
+    // The kernel merges small writes into large ones. Dirty pages can reach us late, so
+    // callers flush the mount (syncfs) before forking it.
+    fn init(&mut self, _req: &Request, config: &mut KernelConfig) -> io::Result<()> {
+        let _ = config.add_capabilities(InitFlags::FUSE_WRITEBACK_CACHE);
+        Ok(())
+    }
+
+    // File data only changes through this mount, so the kernel may keep its cache across opens.
+    fn open(&self, _req: &Request, _ino: INodeNo, _flags: OpenFlags, _kill_suid_gid: bool, reply: ReplyOpen) {
+        reply.opened(FileHandle(0), FopenFlags::FOPEN_KEEP_CACHE);
+    }
+
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let Ok(mut state) = self.lock(Op::Lookup) else {
             return reply.error(Errno::EIO);
@@ -928,7 +952,7 @@ impl Filesystem for TreesFS {
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
-        let Ok(state) = self.lock(Op::Getattr) else {
+        let Ok(state) = self.shared(Op::Getattr) else {
             return reply.error(Errno::EIO);
         };
         match state.inode_mappings.resolve(VirtualIno(ino.0)).map(|vino| vino.attr()) {
@@ -966,7 +990,7 @@ impl Filesystem for TreesFS {
     }
 
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
-        let Ok(state) = self.lock(Op::Readlink) else {
+        let Ok(state) = self.shared(Op::Readlink) else {
             return reply.error(Errno::EIO);
         };
         match state.readlink(ino) {
@@ -1100,7 +1124,7 @@ impl Filesystem for TreesFS {
         reply: ReplyData,
     )
     {
-        let Ok(state) = self.lock(Op::Read) else {
+        let Ok(state) = self.shared(Op::Read) else {
             return reply.error(Errno::EIO);
         };
         match state.read(ino, offset, size) {
@@ -1122,7 +1146,7 @@ impl Filesystem for TreesFS {
         reply: ReplyWrite,
     )
     {
-        let Ok(mut state) = self.lock(Op::Write) else {
+        let Ok(state) = self.shared(Op::Write) else {
             return reply.error(Errno::EIO);
         };
         match state.write(ino, offset, data) {
@@ -1132,7 +1156,7 @@ impl Filesystem for TreesFS {
     }
 
     fn readdir(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, offset: u64, mut reply: ReplyDirectory) {
-        let Ok(state) = self.lock(Op::Readdir) else {
+        let Ok(state) = self.shared(Op::Readdir) else {
             return reply.error(Errno::EIO);
         };
         match state.list(ino) {
@@ -1166,7 +1190,7 @@ impl Filesystem for TreesFS {
         };
         let attr = new_attr(FileType::RegularFile, new_perm(mode, umask), owner, 0);
         match state.create_node(parent, name, attr).map(|vino| vino.attr()) {
-            Ok(attr) => reply.created(&TTL, &attr, Generation(0), FileHandle(0), FopenFlags::empty()),
+            Ok(attr) => reply.created(&TTL, &attr, Generation(0), FileHandle(0), FopenFlags::FOPEN_KEEP_CACHE),
             Err(err) => reply.error(err),
         }
     }

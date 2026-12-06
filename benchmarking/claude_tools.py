@@ -1,5 +1,6 @@
 """Replay of Claude Code tool calls inside a workspace. All paths are workspace-relative."""
 
+import ctypes
 import fcntl
 import json
 import os
@@ -102,6 +103,7 @@ FORK_REQUEST = struct.Struct("<Q256s")
 TREES_FORK = (3 << 30) | (FORK_REQUEST.size << 16) | (ord("t") << 8) | 1
 
 
+LIBC = ctypes.CDLL(None, use_errno=True)
 STATS_REQUEST = struct.Struct("256s")
 TREES_STATS = (1 << 30) | (STATS_REQUEST.size << 16) | (ord("t") << 8) | 2
 
@@ -119,6 +121,9 @@ def fork(mount: Path, name: str, parent: int = 0) -> int:
     buf = bytearray(FORK_REQUEST.pack(parent, name.encode()))
     fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
     try:
+        # With writeback caching, the kernel may still hold data treesfs hasn't seen.
+        if LIBC.syncfs(fd) != 0:
+            raise OSError(ctypes.get_errno(), "syncfs failed", str(mount))
         fcntl.ioctl(fd, TREES_FORK, buf)
     finally:
         os.close(fd)
