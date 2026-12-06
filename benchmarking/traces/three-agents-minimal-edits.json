@@ -1,0 +1,149 @@
+{
+ "build": "cargo build -p stdx",
+ "subagents": [
+  {
+   "name": "agent-1",
+   "steps": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/stdx/src/lib.rs",
+      "offset": 20,
+      "limit": 40
+     }
+    },
+    {
+     "tool": "Grep",
+     "input": {
+      "pattern": "pub fn timeit",
+      "path": "crates/stdx",
+      "output_mode": "content",
+      "-n": true
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/stdx/src/lib.rs",
+      "old_string": "pub fn print_backtrace() {",
+      "new_string": "pub fn print_backtrace() {\n    tracing::info!(agent = 1, \"smoke\");"
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"tracing::\" crates/stdx/src | head -5",
+     "ok": true
+    },
+    {
+     "tool": "build"
+    },
+    {
+     "tool": "run",
+     "command": "ls $WS/target/debug | head -3",
+     "ok": true
+    },
+    {
+     "tool": "git",
+     "command": "git status",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "name": "agent-2",
+   "steps": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/stdx/src/lib.rs",
+      "offset": 20,
+      "limit": 40
+     }
+    },
+    {
+     "tool": "Grep",
+     "input": {
+      "pattern": "pub fn timeit",
+      "path": "crates/stdx",
+      "output_mode": "content",
+      "-n": true
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/stdx/src/lib.rs",
+      "old_string": "pub fn print_backtrace() {",
+      "new_string": "pub fn print_backtrace() {\n    tracing::info!(agent = 2, \"smoke\");"
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"tracing::\" crates/stdx/src | head -5",
+     "ok": true
+    },
+    {
+     "tool": "build"
+    },
+    {
+     "tool": "run",
+     "command": "ls $WS/target/debug | head -3",
+     "ok": true
+    },
+    {
+     "tool": "git",
+     "command": "git status",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "name": "agent-3",
+   "steps": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/stdx/src/lib.rs",
+      "offset": 20,
+      "limit": 40
+     }
+    },
+    {
+     "tool": "Grep",
+     "input": {
+      "pattern": "pub fn timeit",
+      "path": "crates/stdx",
+      "output_mode": "content",
+      "-n": true
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/stdx/src/lib.rs",
+      "old_string": "pub fn print_backtrace() {",
+      "new_string": "pub fn print_backtrace() {\n    tracing::info!(agent = 3, \"smoke\");"
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"tracing::\" crates/stdx/src | head -5",
+     "ok": true
+    },
+    {
+     "tool": "build"
+    },
+    {
+     "tool": "run",
+     "command": "ls $WS/target/debug | head -3",
+     "ok": true
+    },
+    {
+     "tool": "git",
+     "command": "git status",
+     "ok": true
+    }
+   ]
+  }
+ ]
+}

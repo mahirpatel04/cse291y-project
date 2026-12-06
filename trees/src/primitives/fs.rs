@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use fuser::{
     BackgroundSession, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
@@ -84,6 +84,82 @@ pub struct ForkRequest {
 }
 
 pub const TREES_FORK: u32 = libc::_IOWR::<ForkRequest>(b't' as u32, 1) as u32;
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct StatsRequest {
+    pub path: [u8; 256],
+}
+
+pub const TREES_STATS: u32 = libc::_IOW::<StatsRequest>(b't' as u32, 2) as u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Op {
+    Lookup,
+    Forget,
+    Getattr,
+    Setattr,
+    Readlink,
+    Mknod,
+    Mkdir,
+    Unlink,
+    Rmdir,
+    Symlink,
+    Rename,
+    Link,
+    Read,
+    Write,
+    Readdir,
+    Create,
+    Ioctl,
+}
+
+#[derive(Default, Serialize)]
+struct OpStats {
+    calls: u64,
+    wait_ns: u64,
+    held_ns: u64,
+}
+
+type OpTable = BTreeMap<Op, OpStats>;
+
+struct Held<'a> {
+    state: MutexGuard<'a, State>,
+    op: Op,
+    wait: Duration,
+    acquired: Instant,
+    stats: &'a Mutex<OpTable>,
+}
+
+impl Deref for Held<'_> {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+impl DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let held = self.acquired.elapsed();
+        match self.stats.lock() {
+            Ok(mut stats) => {
+                let entry = stats.entry(self.op).or_default();
+                entry.calls += 1;
+                entry.wait_ns += self.wait.as_nanos() as u64;
+                entry.held_ns += held.as_nanos() as u64;
+            }
+            Err(_) => (),
+        }
+    }
+}
 
 #[derive(Debug)]
 struct Block {
@@ -297,6 +373,7 @@ pub struct TreesFS {
     state: Mutex<State>,
 
     // keep track of snapshots
+    stats: Mutex<OpTable>,
 }
 
 struct State {
@@ -786,7 +863,43 @@ impl State {
 
 impl TreesFS {
     pub fn new(store_path: &Path) -> io::Result<Self> {
-        Ok(TreesFS { state: Mutex::new(State::new(store_path)?) })
+        Ok(TreesFS { state: Mutex::new(State::new(store_path)?), stats: Mutex::default() })
+    }
+
+    fn lock(&self, op: Op) -> std::result::Result<Held<'_>, PoisonError<MutexGuard<'_, State>>> {
+        let start = Instant::now();
+        let state = self.state.lock()?;
+        Ok(Held { state, op, wait: start.elapsed(), acquired: Instant::now(), stats: &self.stats })
+    }
+
+    fn dump_stats(&self, path: &Path) -> io::Result<()> {
+        let table = std::mem::take(&mut *self.stats.lock().map_err(|_| io::Error::other("stats lock poisoned"))?);
+        serde_json::to_writer(File::create(path)?, &table).map_err(io::Error::other)
+    }
+
+    fn fork_ioctl(&self, ino: INodeNo, in_data: &[u8], reply: fuser::ReplyIoctl) {
+        let Ok(mut state) = self.lock(Op::Ioctl) else {
+            return reply.error(Errno::EIO);
+        };
+        let Ok(request) = bytemuck::try_pod_read_unaligned::<ForkRequest>(in_data) else {
+            return reply.error(Errno::EINVAL);
+        };
+        let name = OsStr::from_bytes(request.name.split(|&byte| byte == 0).next().unwrap_or(&[]));
+        match state.fork(ino, name, request.parent) {
+            Ok(snapshot) => reply.ioctl(0, &snapshot.to_ne_bytes()),
+            Err(err) => reply.error(err),
+        }
+    }
+
+    fn stats_ioctl(&self, in_data: &[u8], reply: fuser::ReplyIoctl) {
+        let Ok(request) = bytemuck::try_pod_read_unaligned::<StatsRequest>(in_data) else {
+            return reply.error(Errno::EINVAL);
+        };
+        let path = OsStr::from_bytes(request.path.split(|&byte| byte == 0).next().unwrap_or(&[]));
+        match self.dump_stats(Path::new(path)) {
+            Ok(()) => reply.ioctl(0, &[]),
+            Err(_) => reply.error(Errno::EIO),
+        }
     }
 
     pub fn mount(self, mountpoint: &Path) -> io::Result<BackgroundSession> {
@@ -798,7 +911,7 @@ impl TreesFS {
 
 impl Filesystem for TreesFS {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Lookup) else {
             return reply.error(Errno::EIO);
         };
         match state.lookup(parent, name) {
@@ -808,14 +921,14 @@ impl Filesystem for TreesFS {
     }
 
     fn forget(&self, _req: &Request, ino: INodeNo, nlookup: u64) {
-        match self.state.lock() {
+        match self.lock(Op::Forget) {
             Ok(mut state) => state.inode_mappings.forget(VirtualIno(ino.0), nlookup),
             Err(_) => (),
         }
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
-        let Ok(state) = self.state.lock() else {
+        let Ok(state) = self.lock(Op::Getattr) else {
             return reply.error(Errno::EIO);
         };
         match state.inode_mappings.resolve(VirtualIno(ino.0)).map(|vino| vino.attr()) {
@@ -843,7 +956,7 @@ impl Filesystem for TreesFS {
         _kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Setattr) else {
             return reply.error(Errno::EIO);
         };
         match state.set_attr(ino, mode, uid, gid, size, atime, mtime) {
@@ -853,7 +966,7 @@ impl Filesystem for TreesFS {
     }
 
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
-        let Ok(state) = self.state.lock() else {
+        let Ok(state) = self.lock(Op::Readlink) else {
             return reply.error(Errno::EIO);
         };
         match state.readlink(ino) {
@@ -873,7 +986,7 @@ impl Filesystem for TreesFS {
         owner: Owner,
         reply: ReplyEntry,
     ) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Mknod) else {
             return reply.error(Errno::EIO);
         };
         let kind = match kind_of(mode) {
@@ -897,7 +1010,7 @@ impl Filesystem for TreesFS {
         owner: Owner,
         reply: ReplyEntry,
     ) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Mkdir) else {
             return reply.error(Errno::EIO);
         };
         let attr = new_attr(FileType::Directory, new_perm(mode, umask), owner, 0);
@@ -908,7 +1021,7 @@ impl Filesystem for TreesFS {
     }
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Unlink) else {
             return reply.error(Errno::EIO);
         };
         match state.remove(parent, name, Removal::File) {
@@ -918,7 +1031,7 @@ impl Filesystem for TreesFS {
     }
 
     fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Rmdir) else {
             return reply.error(Errno::EIO);
         };
         match state.remove(parent, name, Removal::Directory) {
@@ -936,7 +1049,7 @@ impl Filesystem for TreesFS {
         owner: Owner,
         reply: ReplyEntry,
     ) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Symlink) else {
             return reply.error(Errno::EIO);
         };
         match state.symlink(parent, link_name, target, owner) {
@@ -956,7 +1069,7 @@ impl Filesystem for TreesFS {
         _owner: Option<Owner>,
         reply: ReplyEmpty,
     ) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Rename) else {
             return reply.error(Errno::EIO);
         };
         match state.rename(parent, name, newparent, newname, flags) {
@@ -966,7 +1079,7 @@ impl Filesystem for TreesFS {
     }
 
     fn link(&self, _req: &Request, ino: INodeNo, newparent: INodeNo, newname: &OsStr, reply: ReplyEntry) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Link) else {
             return reply.error(Errno::EIO);
         };
         match state.link(ino, newparent, newname) {
@@ -987,7 +1100,7 @@ impl Filesystem for TreesFS {
         reply: ReplyData,
     )
     {
-        let Ok(state) = self.state.lock() else {
+        let Ok(state) = self.lock(Op::Read) else {
             return reply.error(Errno::EIO);
         };
         match state.read(ino, offset, size) {
@@ -1009,7 +1122,7 @@ impl Filesystem for TreesFS {
         reply: ReplyWrite,
     )
     {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Write) else {
             return reply.error(Errno::EIO);
         };
         match state.write(ino, offset, data) {
@@ -1019,7 +1132,7 @@ impl Filesystem for TreesFS {
     }
 
     fn readdir(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, offset: u64, mut reply: ReplyDirectory) {
-        let Ok(state) = self.state.lock() else {
+        let Ok(state) = self.lock(Op::Readdir) else {
             return reply.error(Errno::EIO);
         };
         match state.list(ino) {
@@ -1048,7 +1161,7 @@ impl Filesystem for TreesFS {
         owner: Owner,
         reply: ReplyCreate,
     ) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.lock(Op::Create) else {
             return reply.error(Errno::EIO);
         };
         let attr = new_attr(FileType::RegularFile, new_perm(mode, umask), owner, 0);
@@ -1069,18 +1182,10 @@ impl Filesystem for TreesFS {
         _out_size: u32,
         reply: fuser::ReplyIoctl,
     ) {
-        let Ok(mut state) = self.state.lock() else {
-            return reply.error(Errno::EIO);
-        };
-        let request = match (cmd, bytemuck::try_pod_read_unaligned::<ForkRequest>(in_data)) {
-            (TREES_FORK, Ok(request)) => request,
-            (TREES_FORK, Err(_)) => return reply.error(Errno::EINVAL),
-            _ => return reply.error(Errno::ENOTTY),
-        };
-        let name = OsStr::from_bytes(request.name.split(|&byte| byte == 0).next().unwrap_or(&[]));
-        match state.fork(ino, name, request.parent) {
-            Ok(snapshot) => reply.ioctl(0, &snapshot.to_ne_bytes()),
-            Err(err) => reply.error(err),
+        match cmd {
+            TREES_FORK => self.fork_ioctl(ino, in_data, reply),
+            TREES_STATS => self.stats_ioctl(in_data, reply),
+            _ => reply.error(Errno::ENOTTY),
         }
     }
 }

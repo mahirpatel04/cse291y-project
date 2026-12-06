@@ -1,0 +1,439 @@
+{
+ "build": "cargo build -p syntax",
+ "subagents": [
+  {
+   "name": "agent-1",
+   "steps": [
+    {
+     "tool": "bash",
+     "command": "grep -n -i \"tracing\\|log\" docs/book/src/contributing/style.md | head -20; grep -rn \"tracing::\" crates/hir-def/src --include=*.rs | grep -v tests | head -40",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"tracing::\\|span!\" crates/hir-def/src | grep -v \"/tests\" | head -40; ls /work/fixture",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 390,430p crates/hir-def/src/nameres.rs; sed -n 40,140p crates/hir-def/src/nameres/collector.rs; sed -n 270,300p crates/hir-def/src/nameres/collector.rs; sed -n 410,480p crates/hir-def/src/nameres/collector.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 480,560p crates/hir-def/src/nameres/collector.rs; grep -n \"fn resolve_imports\\|fn resolve_macros\\|fn finish\\|fn reseed_with_unresolved_attribute\\|fn collect_defs\\|fn block_def_map\\|collect_defs(\" crates/hir-def/src/nameres/*.rs crates/hir-def/src/nameres.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 790,850p crates/hir-def/src/nameres/collector.rs; sed -n 1520,1560p crates/hir-def/src/nameres/collector.rs; sed -n 1700,1860p crates/hir-def/src/nameres/collector.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"RA_LOG\\|fn setup_logging\" crates/rust-analyzer/src/bin/main.rs | head; ls crates/rust-analyzer/src/tracing/; sed -n 1,80p crates/rust-analyzer/src/tracing/config.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"block: Option\\|fn is_block\\|pub fn krate\\|fn modules\\b\\|modules: \" crates/hir-def/src/nameres.rs | head; sed -n 1306,1320p crates/hir-def/src/nameres/collector.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"struct ModulesMap\" -A15 crates/hir-def/src/nameres.rs; grep -n \"impl.*ModulesMap\" -A30 crates/hir-def/src/nameres.rs | grep \"fn \" ",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-def/src/nameres/collector.rs",
+      "offset": 106,
+      "limit": 12
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"diagnostics:\\|recursion_limit\" $WS/crates/hir-def/src/nameres.rs | head -5",
+     "ok": true
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-def/src/nameres/collector.rs",
+      "old_string": "    if tree_id.is_block() {\n        collector.seed_with_inner(tree_id);\n    } else {\n        collector.seed_with_top_level();\n    }\n    collector.collect();\n    let (mut def_map, mut local_def_map) = collector.finish();\n    def_map.shrink_to_fit();\n    local_def_map.shrink_to_fit();\n    (def_map, local_def_map)",
+      "new_string": "    let is_block = tree_id.is_block();\n    if is_block {\n        tracing::debug!(krate = ?collector.def_map.krate, \"collecting block def map\");\n        collector.seed_with_inner(tree_id);\n    } else {\n        tracing::info!(\n            krate = ?collector.def_map.krate,\n            deps = collector.deps.len(),\n            is_proc_macro = collector.is_proc_macro,\n            \"starting crate def map collection\"\n        );\n        collector.seed_with_top_level();\n    }\n    collector.collect();\n    let (mut def_map, mut local_def_map) = collector.finish();\n    def_map.shrink_to_fit();\n    local_def_map.shrink_to_fit();\n    if is_block {\n        tracing::debug!(\n            modules = def_map.modules.len(),\n            diagnostics = def_map.diagnostics.len(),\n            \"finished block def map collection\"\n        );\n    } else {\n        tracing::info!(\n            krate = ?def_map.krate,\n            modules = def_map.modules.len(),\n            diagnostics = def_map.diagnostics.len(),\n            \"finished crate def map collection\"\n        );\n    }\n    (def_map, local_def_map)"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-def/src/nameres/collector.rs",
+      "old_string": "        // main name resolution fixed-point loop.\n        let mut i = 0;\n        'resolve_attr: loop {\n            let _p = tracing::info_span!(\"resolve_macros loop\").entered();\n            'resolve_macros: loop {\n                self.db.unwind_if_revision_cancelled();\n\n                {\n                    let _p = tracing::info_span!(\"resolve_imports loop\").entered();\n\n                    'resolve_imports: loop {\n                        if self.resolve_imports() == ReachedFixedPoint::Yes {\n                            break 'resolve_imports;\n                        }\n                    }\n                }\n                if self.resolve_macros() == ReachedFixedPoint::Yes {\n                    break 'resolve_macros;\n                }\n\n                i += 1;\n                if i > FIXED_POINT_LIMIT {\n                    tracing::error!(\"name resolution is stuck\");\n                    break 'resolve_attr;\n                }\n            }\n\n            if self.reseed_with_unresolved_attribute() == ReachedFixedPoint::Yes {\n                break 'resolve_attr;\n            }\n        }\n    }",
+      "new_string": "        tracing::debug!(\n            unresolved_imports = self.unresolved_imports.len(),\n            unresolved_macros = self.unresolved_macros.len(),\n            \"starting name resolution fixed-point loop\"\n        );\n\n        // main name resolution fixed-point loop.\n        let mut i = 0;\n        let mut attr_reseeds = 0usize;\n        'resolve_attr: loop {\n            let _p = tracing::info_span!(\"resolve_macros loop\").entered();\n            'resolve_macros: loop {\n                self.db.unwind_if_revision_cancelled();\n\n                {\n                    let _p = tracing::info_span!(\"resolve_imports loop\").entered();\n\n                    let mut import_rounds = 0usize;\n                    'resolve_imports: loop {\n                        import_rounds += 1;\n                        if self.resolve_imports() == ReachedFixedPoint::Yes {\n                            break 'resolve_imports;\n                        }\n                    }\n                    tracing::trace!(\n                        import_rounds,\n                        unresolved_imports = self.unresolved_imports.len(),\n                        indeterminate_imports = self.indeterminate_imports.len(),\n                        \"import resolution reached a fixed point\"\n                    );\n                }\n                let macros_fixed_point = self.resolve_macros();\n                tracing::debug!(\n                    round = i,\n                    unresolved_imports = self.unresolved_imports.len(),\n                    indeterminate_imports = self.indeterminate_imports.len(),\n                    unresolved_macros = self.unresolved_macros.len(),\n                    \"finished import/macro resolution round\"\n                );\n                if macros_fixed_point == ReachedFixedPoint::Yes {\n                    break 'resolve_macros;\n                }\n\n                i += 1;\n                if i > FIXED_POINT_LIMIT {\n                    tracing::error!(\n                        rounds = i,\n                        unresolved_imports = self.unresolved_imports.len(),\n                        unresolved_macros = self.unresolved_macros.len(),\n                        \"name resolution is stuck, giving up after reaching the fixed-point limit\"\n                    );\n                    break 'resolve_attr;\n                }\n            }\n\n            if self.reseed_with_unresolved_attribute() == ReachedFixedPoint::Yes {\n                break 'resolve_attr;\n            }\n            attr_reseeds += 1;\n        }\n\n        tracing::debug!(\n            rounds = i,\n            attr_reseeds,\n            unresolved_imports = self.unresolved_imports.len(),\n            indeterminate_imports = self.indeterminate_imports.len(),\n            unresolved_macros = self.unresolved_macros.len(),\n            \"name resolution loop finished\"\n        );\n    }"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-def/src/nameres/collector.rs",
+      "old_string": "        self.resolution_loop();\n\n        let unresolved_imports",
+      "new_string": "        self.resolution_loop();\n\n        if self.def_map.block.is_none() {\n            tracing::info!(\n                krate = ?self.def_map.krate,\n                modules = self.def_map.modules.len(),\n                unresolved_imports = self.unresolved_imports.len(),\n                indeterminate_imports = self.indeterminate_imports.len(),\n                unresolved_macros = self.unresolved_macros.len(),\n                \"crate name resolution reached a fixed point\"\n            );\n        }\n\n        let unresolved_imports"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-def/src/nameres/collector.rs",
+      "old_string": "            )) => {\n                // FIXME: Remove this clone\n                let mod_dir = self.mod_dirs[&module_id].clone();",
+      "new_string": "            )) => {\n                tracing::debug!(\n                    ?module_id,\n                    \"falling back to collecting item with unresolved attribute macro as-is\"\n                );\n                // FIXME: Remove this clone\n                let mod_dir = self.mod_dirs[&module_id].clone();"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-def/src/nameres/collector.rs",
+      "old_string": "            tracing::warn!(\"macro expansion is too deep\");",
+      "new_string": "            tracing::warn!(\n                depth,\n                recursion_limit = self.def_map.recursion_limit(),\n                ?macro_call_id,\n                \"macro expansion is too deep\"\n            );"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-def/src/nameres/collector.rs",
+      "old_string": "                \"crate name resolution reached a fixed point\"",
+      "new_string": "                \"crate name resolution loop finished\""
+     }
+    },
+    {
+     "tool": "build",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd /tmp/ && grep -o \"INFO .*\" stats.log | sed -E 's/\\{[^}]*\\}//g' | awk '{print $2}' | sort | uniq -c | sort -rn | head; grep -c \"starting crate def map collection\" stats.log; grep -E \"crate def map collection|name resolution loop finished\" stats.log | grep -v \"^20\" | head -3; grep -E \"crate_def_map_query\\{name=\\\"(core|alloc|ra.fixture|ra_fixture)\" stats.log | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd /tmp/ && grep -m3 \"resolve_path_in_type_ns\" stats.log | cut -c1-400; grep \"starting crate def map collection\" stats.log | cut -c1-300; head -5 stats.log | cut -c1-300",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd /tmp/ && grep -c 'name=\"core\"\\|name=\"alloc\"' stats.log; grep -a -o 'INFO crate_def_map_query{name=\"[a-z_]*\"}: [a-z ]*' stats.log | sort | uniq -c; grep -rn \"resolve_path_in_type_ns\" $WS/crates/hir-def/src/resolver.rs | head -3; grep -rn \"instrument\" $WS/crates/hir-def/src/resolver.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn -B2 \"fn resolve_path_in_type_ns\\b\\|fn resolve_path_in_type_ns(\" crates/ | grep -i \"instrument\\|fn \" ; grep -rn \"lossy\\|non_blocking\\|NonBlocking\" crates/rust-analyzer/src/bin/main.rs crates/rust-analyzer/src/tracing/*.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd /tmp/ && grep -a -o \"krate=Crate(Id([0-9a-f]*)) [a-z_=0-9 ]*\" stats.log | sort | uniq | head -20; grep -a -n \"Item Tree Collection\\|Database loaded\\|Crate def\\|Collecting\\|Inference\" stats.log | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 112,170p $WS/crates/rust-analyzer/src/bin/main.rs; sed -n 2,76p /tmp/stats.log | cut -c1-200 | head -80",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "git -C $WS diff --stat",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "F=/tmp/hirdef-nameres-debug-a84dcaa8.log; grep -n -E \"starting crate def map|starting name resolution fixed-point|finished import/macro resolution round|name resolution loop finished|block def map\" $F | tail -8 | cut -c1-260",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "name": "agent-2",
+   "steps": [
+    {
+     "tool": "bash",
+     "command": "grep -n -i \"tracing\\|log\" docs/book/src/contributing/style.md | head -20; grep -rn \"tracing::\" crates/hir-ty/src --include=*.rs | grep -v \"^.*tests\" | head -50; ls /work/fixture",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"tracing::\\|instrument\" crates/hir-ty/src | grep -v \"/tests\" | head -60; cat /work/fixture/Cargo.toml; find /work/fixture/src | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 100,330p crates/hir-ty/src/infer.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"pub struct InferenceResult\" -A60 crates/hir-ty/src/infer.rs | grep -n \"pub\\|:\" | head -50; grep -n \"fn resolve_all\\|fn type_inference_fallback\\|fn infer_body\\|fn collect_fn\\|fn closure_analyze\\|fn infer_mut_body\" -r crates/hir-ty/src/infer*",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1640,1790p crates/hir-ty/src/infer.rs; sed -n 1860,1900p crates/hir-ty/src/infer.rs; sed -n 25,120p crates/hir-ty/src/infer/fallback.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"pub(crate) struct InferenceContext\" -A40 crates/hir-ty/src/infer.rs | head -60; grep -rn \"type_inference_fallback\\|fn unresolved_variables\" crates/hir-ty/src; grep -n \"enum InferBodyId\" -B3 -A5 crates/hir-ty/src/*.rs crates/hir-ty/src/infer/*.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"pub fn exprs\\|pub fn pats\\|exprs:\\|pats:\\|pub fn expr_count\\|fn len\" crates/hir-def/src/expr_store.rs | head; grep -rn \"RA_LOG\\|fn init\" crates/rust-analyzer/src/tracing/config.rs | head; sed -n 1,80p crates/rust-analyzer/src/tracing/config.rs | grep -n \"fmt\\|span\\|with_\" ",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"RA_LOG\\|setup_logging\\|Config {\" crates/rust-analyzer/src/bin/main.rs | head; sed -n 895,912p crates/hir-def/src/expr_store.rs",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer.rs",
+      "offset": 128,
+      "limit": 5
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer/fallback.rs",
+      "offset": 1,
+      "limit": 30
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"pub enum LoweringMode\" -B2 crates/hir-ty/src",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"enum LoweringMode\" -B2 crates/",
+     "ok": true
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer.rs",
+      "old_string": "    let _p = tracing::info_span!(\"infer_query\").entered();\n    let resolver = def.resolver(db);",
+      "new_string": "    let _p = tracing::info_span!(\"infer_query\", ?def).entered();\n    tracing::debug!(?lowering_mode, \"starting type inference of body\");\n    let resolver = def.resolver(db);"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer.rs",
+      "old_string": "    match def {\n        DefWithBodyId::FunctionId(f) => {\n            ctx.collect_fn(",
+      "new_string": "    tracing::debug!(\"collecting signature\");\n    match def {\n        DefWithBodyId::FunctionId(f) => {\n            ctx.collect_fn("
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer.rs",
+      "old_string": "    ctx.infer_body(body.root_expr());\n\n    ctx.infer_mut_body(body.root_expr());\n",
+      "new_string": "    tracing::debug!(return_ty = ?ctx.return_ty, \"inferring body\");\n    ctx.infer_body(body.root_expr());\n\n    tracing::debug!(\"inferring mutability\");\n    ctx.infer_mut_body(body.root_expr());\n"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer.rs",
+      "old_string": "    let _p = tracing::info_span!(\"infer_anon_const_query\").entered();\n    let loc = def.loc(db);",
+      "new_string": "    let _p = tracing::info_span!(\"infer_anon_const_query\", ?def).entered();\n    tracing::debug!(\"starting type inference of anon const\");\n    let loc = def.loc(db);"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer.rs",
+      "old_string": "    ctx.handle_opaque_type_uses();\n\n    ctx.type_inference_fallback();\n\n    // Comment from rustc:\n    // Even though coercion casts provide type hints, we check casts after fallback for\n    // backwards compatibility. This makes fallback a stronger type hint than a cast coercion.\n    let cast_checks = std::mem::take(&mut ctx.deferred_cast_checks);\n",
+      "new_string": "    tracing::debug!(\"handling opaque type uses\");\n    ctx.handle_opaque_type_uses();\n\n    tracing::debug!(\"running type inference fallback\");\n    let fallback_vars = ctx.type_inference_fallback();\n\n    // Comment from rustc:\n    // Even though coercion casts provide type hints, we check casts after fallback for\n    // backwards compatibility. This makes fallback a stronger type hint than a cast coercion.\n    let cast_checks = std::mem::take(&mut ctx.deferred_cast_checks);\n    tracing::debug!(count = cast_checks.len(), \"checking deferred casts\");\n"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer.rs",
+      "old_string": "    ctx.closure_analyze();\n    assert!(ctx.deferred_call_resolutions.is_empty());\n\n    ctx.table.select_obligations_where_possible();\n\n    ctx.handle_opaque_type_uses();\n\n    ctx.merge_anon_consts();\n\n    ctx.resolve_all()\n}",
+      "new_string": "    tracing::debug!(\"analyzing closures\");\n    ctx.closure_analyze();\n    assert!(ctx.deferred_call_resolutions.is_empty());\n\n    tracing::debug!(\"selecting remaining obligations\");\n    ctx.table.select_obligations_where_possible();\n\n    ctx.handle_opaque_type_uses();\n\n    ctx.merge_anon_consts();\n\n    tracing::debug!(\"resolving all inferred types\");\n    let owner = ctx.owner;\n    let result = ctx.resolve_all();\n    tracing::info!(\n        ?owner,\n        exprs = result.type_of_expr.iter().count(),\n        pats = result.type_of_pat.iter().count(),\n        diagnostics = result.diagnostics.len(),\n        type_mismatches = result.nodes_with_type_mismatches.len(),\n        fallback_vars,\n        has_errors = result.has_errors,\n        \"finished type inference\"\n    );\n    result\n}"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer/fallback.rs",
+      "old_string": "    pub(super) fn type_inference_fallback(&mut self) {",
+      "new_string": "    /// Returns the number of unresolved type variables that were considered for fallback.\n    pub(super) fn type_inference_fallback(&mut self) -> usize {"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer/fallback.rs",
+      "old_string": "        let fallback_occurred = self.fallback_types();\n\n        if !fallback_occurred {\n            return;\n        }",
+      "new_string": "        let (unresolved_count, fallback_occurred) = self.fallback_types();\n\n        if !fallback_occurred {\n            return unresolved_count;\n        }"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer/fallback.rs",
+      "old_string": "        self.table.select_obligations_where_possible();\n    }\n\n    fn diverging_fallback_behavior",
+      "new_string": "        self.table.select_obligations_where_possible();\n        unresolved_count\n    }\n\n    fn diverging_fallback_behavior"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer/fallback.rs",
+      "old_string": "    fn fallback_types(&mut self) -> bool {\n        // Check if we have any unresolved variables. If not, no need for fallback.\n        let unresolved_variables = self.table.infer_ctxt.unresolved_variables();\n\n        if unresolved_variables.is_empty() {\n            return false;\n        }",
+      "new_string": "    /// Returns the number of unresolved type variables and whether any fallback occurred.\n    fn fallback_types(&mut self) -> (usize, bool) {\n        // Check if we have any unresolved variables. If not, no need for fallback.\n        let unresolved_variables = self.table.infer_ctxt.unresolved_variables();\n        let unresolved_count = unresolved_variables.len();\n\n        if unresolved_variables.is_empty() {\n            return (0, false);\n        }\n        debug!(unresolved_count, \"falling back unresolved type variables\");"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer/fallback.rs",
+      "old_string": "            fallback_occurred |= self.fallback_if_possible(ty, &diverging_fallback);\n        }\n\n        fallback_occurred\n    }",
+      "new_string": "            fallback_occurred |= self.fallback_if_possible(ty, &diverging_fallback);\n        }\n\n        (unresolved_count, fallback_occurred)\n    }"
+     }
+    },
+    {
+     "tool": "build",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep \"finished type inference\" /tmp/stats.log; cut -c1-150 /tmp/stats.log | sed 's/[0-9T:.+-]*  *//' | awk '{print $1,$2,$3}' | sort | uniq -c | sort -rn | head; tail -25 /tmp/stats.log",
+     "ok": true
+    },
+    {
+     "tool": "git",
+     "command": "git diff --stat",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "name": "agent-3",
+   "steps": [
+    {
+     "tool": "bash",
+     "command": "grep -n -i \"tracing\\|log\" docs/book/src/contributing/style.md | head -30; grep -rn \"tracing::\\|_p::span\\|profile\" crates/ide-completion/src --include=*.rs | grep -v \"tests\" | head -40; ls /work/fixture",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"tracing\\|_p::\\|never!\" crates/ide-completion/src | grep -v \"/tests\" | head -40; grep -n \"tracing\" crates/ide-completion/Cargo.toml",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 175,285p crates/ide-completion/src/lib.rs; sed -n 795,900p crates/ide-completion/src/context.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n -B2 \"pub(crate) enum CompletionAnalysis\\|pub(crate) enum NameRefKind\\|pub(crate) enum PathKind\\|pub(crate) enum NameKind\\|pub(crate) struct NameContext\\|pub(crate) struct NameRefContext\\|pub(crate) struct PathCompletionCtx\" crates/ide-completion/src/context.rs; grep -rn \"completions\\|run_all_ide\\|run-all-ide\" crates/rust-analyzer/src/cli/analysis_stats.rs crates/rust-analyzer/src/cli/flags.rs | head -20",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 130,180p crates/ide-completion/src/context.rs; sed -n 384,475p crates/ide-completion/src/context.rs; sed -n 370,400p crates/rust-analyzer/src/cli/analysis_stats.rs; grep -n \"fn run_ide_things\" -A60 crates/rust-analyzer/src/cli/analysis_stats.rs | grep -n -i \"complet\" ",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n -i \"complet\" crates/rust-analyzer/src/cli/analysis_stats.rs | head -20; grep -rn \"RA_LOG\\|fn setup_logging\" crates/rust-analyzer/src/bin/main.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"completions(\" crates/rust-analyzer/src/cli/ | head; sed -n '/fn run_ide_things/,/^    }/p' crates/rust-analyzer/src/cli/analysis_stats.rs | head -80",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rln \"tracing_subscriber\\|fmt::init\\|init_tracing\\|setup_logging\" crates/ --include=*.rs | head; grep -n \"tracing\" crates/ide-completion/Cargo.toml crates/test-utils/Cargo.toml",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rln \"tracing_subscriber\" crates | head; sed -n 1,80p crates/ide-completion/src/completions.rs | head -5; grep -n \"fn complete_name_ref\\|fn complete_name\\b\\|pub(super) fn complete_name\" -A5 crates/ide-completion/src/completions.rs | head -30",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 679,830p crates/ide-completion/src/completions.rs; grep -n \"slow-tests\\|tracing\" crates/rust-analyzer/tests/slow-tests/support.rs | head; grep -rn \"completion\" crates/rust-analyzer/tests/slow-tests/main.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"pub label\\|pub struct CompletionItemLabel\\|pub primary\\|pub kind:\" crates/ide-completion/src/item.rs; grep -n \"^use\\|^    context::\\|^pub use\\|^mod\\|^    \" crates/ide-completion/src/lib.rs | sed -n 1,50p | grep -n \"context\\|ItemListKind\\|use \" ",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1,45p crates/ide-completion/src/lib.rs; grep -n \"struct FilePosition\" -A4 -r crates/base-db/src crates/ide-db/src crates/span/src 2>/dev/null | head; grep -n \"label\" crates/ide-completion/src/item.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "python3 - <<'EOF'\np='crates/ide-completion/src/lib.rs'\ns=open(p).read()\nold_start='''    let (ctx, analysis) = &CompletionContext::new(db, position, config, trigger_character)?;\n    let mut completions = Completions::default();\n'''\nnew_start='''    let _p = tracing::info_span!(\"completions\").entered();\n    tracing::info!(\n        file_id = ?position.file_id,\n        offset = u32::from(position.offset),\n        ?trigger_character,\n        \"completion request\"\n    );\n    let Some((ctx, analysis)) = &CompletionContext::new(db, position, config, trigger_character)\n    else {\n        tracing::info!(\"no completion context could be built, returning no completions\");\n        return None;\n    };\n    tracing::info!(\n        analysis = analysis_kind(analysis),\n        token = ?ctx.original_token.kind(),\n        \"completion context analyzed\"\n    );\n    let mut completions = Completions::default();\n'''\nassert old_start in s\ns=s.replace(old_start,new_start)\nold='''            completions::vis::complete_vis_path(&mut completions, ctx, path_ctx, has_in_token);\n        }\n        return Some(completions.into());\n    }\n'''\nnew='''            completions::vis::complete_vis_path(&mut completions, ctx, path_ctx, has_in_token);\n        } else {\n            tracing::debug!(\"`(` trigger outside of a visibility path, suppressing completions\");\n        }\n        return Some(finish_completions(completions));\n    }\n'''\nassert old in s; s=s.replace(old,new)\nold='''        && path_ctx.is_trivial_path()\n    {\n        return None;\n    }\n'''\nnew='''        && path_ctx.is_trivial_path()\n    {\n        tracing::debug!(\"bare `_` in type or pattern position, suppressing completions\");\n        return None;\n    }\n'''\nassert old in s; s=s.replace(old,new)\nold='''            CompletionAnalysis::UnexpandedAttrTT { .. } | CompletionAnalysis::String { .. } => (),\n        }\n    }\n\n    Some(completions.into())\n}\n'''\nnew='''            CompletionAnalysis::UnexpandedAttrTT { .. } | CompletionAnalysis::String { .. } => {\n                tracing::debug!(\"no completion providers apply to this analysis\");\n            }\n        }\n    }\n\n    Some(finish_completions(completions))\n}\n\n/// Converts the accumulated completions into the final list, logging a summary of the result.\nfn finish_completions(completions: Completions) -> Vec<CompletionItem> {\n    let items: Vec<CompletionItem> = completions.into();\n    tracing::info!(count = items.len(), \"completion request finished\");\n    if tracing::enabled!(tracing::Level::TRACE) {\n        for item in &items {\n            tracing::trace!(label = %item.label.primary, kind = ?item.kind, \"completion item\");\n        }\n    }\n    items\n}\n\n/// A short, cheap description of the completion position, for logging.\nfn analysis_kind(analysis: &CompletionAnalysis<'_>) -> &'static str {\n    match analysis {\n        CompletionAnalysis::Name(_) => \"name\",\n        CompletionAnalysis::NameRef(NameRefContext { kind, .. }) => match kind {\n            NameRefKind::Path(PathCompletionCtx { kind, .. }) => match kind {\n                PathKind::Expr { .. } => \"path (expr)\",\n                PathKind::Type { .. } => \"path (type)\",\n                PathKind::Attr { .. } => \"path (attr)\",\n                PathKind::Derive { .. } => \"path (derive)\",\n                PathKind::Item { .. } => \"path (item)\",\n                PathKind::Pat { .. } => \"path (pat)\",\n                PathKind::Vis { .. } => \"path (vis)\",\n                PathKind::Use => \"path (use)\",\n            },\n            NameRefKind::DotAccess(_) => \"dot access\",\n            NameRefKind::Keyword(_) => \"keyword\",\n            NameRefKind::RecordExpr { .. } => \"record expr field\",\n            NameRefKind::Pattern(_) => \"pattern\",\n            NameRefKind::ExternCrate => \"extern crate\",\n        },\n        CompletionAnalysis::Lifetime(_) => \"lifetime\",\n        CompletionAnalysis::String { .. } => \"string\",\n        CompletionAnalysis::UnexpandedAttrTT { .. } => \"unexpanded attribute token tree\",\n        CompletionAnalysis::CfgPredicate => \"cfg predicate\",\n        CompletionAnalysis::MacroSegment => \"macro segment\",\n    }\n}\n'''\nassert old in s; s=s.replace(old,new)\nopen(p,'w').write(s)\nEOF",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "python3 - <<'EOF'\np='crates/ide-completion/src/context.rs'\ns=open(p).read()\nreps=[('''        let original_token = original_file.syntax().token_at_offset(offset).left_biased()?;\n''','''        let Some(original_token) = original_file.syntax().token_at_offset(offset).left_biased()\n        else {\n            tracing::debug!(\"no token at completion offset\");\n            return None;\n        };\n'''),\n('''            // return if no prev token before colon\n            let prev_token = original_token.prev_token()?;\n\n            // only has a single colon\n            if prev_token.kind() != T![:] && !is_in_macro_matcher(&original_token) {\n                return None;\n            }\n''','''            // return if no prev token before colon\n            let Some(prev_token) = original_token.prev_token() else {\n                tracing::debug!(\"completion after a leading `:`, skipping\");\n                return None;\n            };\n\n            // only has a single colon\n            if prev_token.kind() != T![:] && !is_in_macro_matcher(&original_token) {\n                tracing::debug!(\"completion after a single `:`, skipping\");\n                return None;\n            }\n'''),\n('''                .unwrap_or(false)\n            {\n                return None;\n            }\n''','''                .unwrap_or(false)\n            {\n                tracing::debug!(\"completion after three or more `:` in a row, skipping\");\n                return None;\n            }\n'''),\n('''        let AnalysisResult { analysis, expected, qualifier_ctx, token, original_offset } =\n            expand_and_analyze(\n                &sema,\n                InFile::new(editioned_file_id.into(), original_file.syntax().clone()),\n                file_with_fake_ident.syntax().clone(),\n                offset,\n                &original_token,\n            )?;\n\n        // adjust for macro input, this still fails if there is no token written yet\n        let scope = sema.scope_at_offset(&token.parent()?, original_offset)?;\n''','''        let Some(AnalysisResult { analysis, expected, qualifier_ctx, token, original_offset }) =\n            expand_and_analyze(\n                &sema,\n                InFile::new(editioned_file_id.into(), original_file.syntax().clone()),\n                file_with_fake_ident.syntax().clone(),\n                offset,\n                &original_token,\n            )\n        else {\n            tracing::debug!(\n                token = ?original_token.kind(),\n                \"could not determine what is being completed at this position\"\n            );\n            return None;\n        };\n\n        // adjust for macro input, this still fails if there is no token written yet\n        let Some(scope) =\n            token.parent().and_then(|parent| sema.scope_at_offset(&parent, original_offset))\n        else {\n            tracing::debug!(\"no semantic scope at completion position\");\n            return None;\n        };\n'''),\n]\nfor a,b in reps:\n    assert s.count(a)==1, a\n    s=s.replace(a,b)\nopen(p,'w').write(s)\nEOF\ngrep -n \"fn expand_and_analyze\" -A40 crates/ide-completion/src/context/analysis.rs | grep -n \"?;\\|return None\\|None =>\" ",
+     "ok": true
+    },
+    {
+     "tool": "build",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 160,185p crates/rust-analyzer/tests/slow-tests/support.rs; grep -rn \"Completion\" crates/rust-analyzer/tests/slow-tests/*.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 40,70p crates/rust-analyzer/tests/slow-tests/main.rs | grep -n \"fn \"; sed -n 140,162p crates/rust-analyzer/tests/slow-tests/main.rs | grep -n \"fn \"",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cat -n /work/fixture/src/main.rs; ls /work/fixture/src/shapes",
+     "ok": true
+    },
+    {
+     "tool": "Write",
+     "input": {
+      "file_path": "/tmp/lsp.py",
+      "content": "import json, subprocess, sys, os, time\nbinp, root = sys.argv[1], sys.argv[2]\np = subprocess.Popen([binp], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ))\ndef send(m):\n    b = json.dumps(m).encode()\n    p.stdin.write(b\"Content-Length: %d\\r\\n\\r\\n\" % len(b) + b); p.stdin.flush()\ndef read():\n    h = {}\n    while True:\n        l = p.stdout.readline()\n        if l in (b\"\\r\\n\", b\"\"): break\n        k, v = l.decode().split(\":\", 1); h[k.lower()] = v.strip()\n    return json.loads(p.stdout.read(int(h[\"content-length\"])))\ndef wait(id_):\n    while True:\n        m = read()\n        if m.get(\"id\") == id_ and \"method\" not in m: return m\n        if \"method\" in m and \"id\" in m:\n            send({\"jsonrpc\":\"2.0\",\"id\":m[\"id\"],\"result\":None})\nuri = \"file://\" + root + \"/src/main.rs\"\ntext = open(root + \"/src/main.rs\").read()\nsend({\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":None,\"rootUri\":\"file://\"+root,\"capabilities\":{},\"initializationOptions\":{\"cachePriming\":{\"enable\":False}}}})\nwait(1)\nsend({\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}})\nsend({\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":uri,\"languageId\":\"rust\",\"version\":1,\"text\":text}}})\ntime.sleep(20)\nlines = text.split(\"\\n\")\nreqs = [\n  (\"dot access after `s.`\", 2, lines[2].index(\"s.area\") + 2, \".\"),\n  (\"path after `shapes::`\", 1, lines[1].index(\"{\"), \":\"),\n  (\"single colon in `items:`\", 2, lines[2].index(\"items:\") + 6, \":\"),\n  (\"expr path `total`\", 5, lines[5].index(\"total\") + 3, None),\n]\nfor i, (desc, line, ch, trig) in enumerate(reqs, start=10):\n    ctx = {\"triggerKind\": 2, \"triggerCharacter\": trig} if trig else {\"triggerKind\": 1}\n    send({\"jsonrpc\":\"2.0\",\"id\":i,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":uri},\"position\":{\"line\":line,\"character\":ch},\"context\":ctx}})\n    r = wait(i)\n    res = r.get(\"result\")\n    n = len(res[\"items\"]) if isinstance(res, dict) else (len(res) if res else 0)\n    print(f\"REQ {desc}: line={line} char={ch} items={n}\", file=sys.stderr, flush=True)\nsend({\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"shutdown\"}); wait(99)\nsend({\"jsonrpc\":\"2.0\",\"method\":\"exit\"})\np.wait(timeout=30)\n"
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "grep -v \"^\\s*$\" /tmp/lsp.log | head -60",
+     "ok": true
+    },
+    {
+     "tool": "git",
+     "command": "git diff --stat",
+     "ok": true
+    }
+   ]
+  }
+ ]
+}
