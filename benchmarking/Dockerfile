@@ -8,7 +8,7 @@ RUN cargo install sccache --locked --version 0.21.0
 
 RUN rustup component add rust-src
 
-ARG RA_COMMIT=ab4c80c6aaef780c7f046b53bf5ecb54be4715ea
+ARG RA_COMMIT=a460e2f60cad4f54c04f4e634ca3d9a93ebb499d
 RUN git init -q /work/ra \
     && git -C /work/ra remote add origin https://github.com/rust-lang/rust-analyzer \
     && git -C /work/ra fetch -q --depth 1 origin $RA_COMMIT \

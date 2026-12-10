@@ -1,0 +1,17 @@
+#!/bin/sh
+# cargo's RUSTC_WRAPPER for every arm: append the crate name of each compile to $RUSTC_COUNT_LOG
+# (probes like `rustc -vV` and cargo's `___` target-info query are not logged), then run rustc, through
+# $RUSTC_COUNT_INNER (sccache) when set. Lines are short, so concurrent appends don't interleave.
+prev=
+for arg; do
+    if [ "$prev" = --crate-name ]; then
+        # ___ is cargo's target-info probe, not a compile.
+        [ "$arg" = ___ ] || printf '%s\n' "$arg" >> "$RUSTC_COUNT_LOG"
+        break
+    fi
+    prev=$arg
+done
+if [ -n "$RUSTC_COUNT_INNER" ]; then
+    exec "$RUSTC_COUNT_INNER" "$@"
+fi
+exec "$@"

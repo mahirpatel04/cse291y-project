@@ -1,50 +1,336 @@
 {
- "build": "cargo build -p stdx",
+ "build": "cargo build -p rust-analyzer",
  "subagents": [
   {
    "name": "agent-1",
    "steps": [
     {
+     "tool": "bash",
+     "command": "ls /work/fixture",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "git -C $WS branch --show-current",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n '^tracing' crates/syntax/Cargo.toml crates/parser/Cargo.toml crates/hir-def/Cargo.toml crates/hir-ty/Cargo.toml crates/ide/Cargo.toml crates/ide-db/Cargo.toml crates/rust-analyzer/Cargo.toml; grep -rn 'info_span!' crates/syntax/src crates/hir-def/src | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/syntax/src && grep -n 'pub fn\\|pub(crate) fn\\|^fn\\|    fn ' parsing/reparsing.rs lib.rs hacks.rs syntax_node.rs parsing.rs validation.rs | head -60; ls; ls ast",
+     "ok": true
+    },
+    {
      "tool": "Read",
      "input": {
-      "file_path": "crates/stdx/src/lib.rs",
-      "offset": 20,
+      "file_path": "crates/syntax/src/lib.rs",
+      "offset": 150,
+      "limit": 45
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/syntax/src/parsing/reparsing.rs",
+      "offset": 1,
+      "limit": 50
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/syntax/src/hacks.rs"
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/syntax/src && grep -n 'pub fn finish\\|pub fn diff\\|fn ast_from_text' syntax_editor.rs algo.rs ast/make.rs",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/syntax/src/syntax_editor.rs",
+      "offset": 198,
+      "limit": 10
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && grep -n 'fn .*_query\\|fn block_def_map\\|fn crate_def_map\\|fn crate_local_def_map\\|#\\[salsa::tracked' nameres.rs expr_store/scope.rs signatures.rs attrs.rs visibility.rs nameres/collector.rs expr_store/lower.rs resolver.rs 2>/dev/null | head -60; grep -rln 'info_span\\|instrument' . | sort",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-def/src/nameres.rs",
+      "offset": 380,
+      "limit": 80
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-def/src/expr_store/scope.rs",
+      "offset": 60,
       "limit": 40
      }
     },
     {
-     "tool": "Grep",
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && grep -n 'pub(super) fn collect_defs\\|pub(crate) fn collect_defs' -A4 nameres/collector.rs; sed -n 75,100p signatures.rs; grep -n 'fn ' nameres/path_resolution.rs | head -20; grep -n 'pub(crate) fn lower_body\\|pub fn lower_body\\|fn lower_function\\|pub(crate) fn lower_' expr_store/lower.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "Read",
      "input": {
-      "pattern": "pub fn timeit",
-      "path": "crates/stdx",
-      "output_mode": "content",
-      "-n": true
+      "file_path": "crates/hir-def/src/nameres/collector.rs",
+      "offset": 63,
+      "limit": 12
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && grep -n 'fn lower_body\\|fn lower_function\\|fn lower_trait\\|fn lower_impl' -A12 expr_store/lower.rs | grep -n 'fn \\|info_span\\|{$' | head -20; grep -rn 'lower_body' expr_store/*.rs | head -3",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-def/src/expr_store/lower.rs",
+      "offset": 377,
+      "limit": 20
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && grep -rn 'info_span!' . | grep -v '^./tests' | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && grep -rn 'instrument' --include=*.rs . | grep -v tests | head -30; grep -n 'fn borrowck\\|fn layout_of_ty\\|fn layout_of_adt\\|fn const_eval\\b\\|fn const_eval(\\|pub fn collect\\|fn validate_body\\|fn type_for_\\|fn drop_glue\\|fn resolve_all\\|fn infer_body\\|fn monomorphized_mir_body' -r . | grep -v tests",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && sed -n 1644,1650p infer.rs; sed -n 1863,1870p infer.rs; sed -n 454,466p consteval.rs; sed -n 239,252p mir/monomorphization.rs; grep -n 'fn borrowck' -A8 mir/borrowck.rs; grep -n 'pub fn layout_of_ty_query\\|pub(crate) fn layout_of_ty_query' -A8 layout.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && sed -n 466,480p consteval.rs; grep -rn 'fn borrowck_query\\|fn layout_of_ty_query\\|fn layout_of_adt_query' -A8 . | head -40",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && grep -rn 'fn borrowck\\|fn layout_of_ty\\|fn layout_of_adt' . | grep -v tests",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-ty/src/db.rs",
+      "offset": 60,
+      "limit": 100
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && ls mir; grep -rn 'fn borrowck\\|fn layout_of_ty_query\\|fn layout_of_ty\\b' --include=*.rs -r .. ../../hir/src | head; grep -n 'fn const_eval_static\\|fn const_eval_discriminant_variant' -A12 consteval.rs | head -40",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && grep -rn 'pub fn collect\\|pub(crate) fn layout_of_ty\\|pub fn layout_of_ty\\|fn layout_of_ty' diagnostics/ layout.rs layout/ 2>/dev/null; grep -n 'info_span' diagnostics/*.rs layout.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && ls; grep -rln 'layout_of_ty' . | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && grep -n 'salsa::tracked' -A6 variance.rs layout.rs | head -40",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && grep -n 'fn layout_of\\|pub fn \\|pub(crate) fn ' layout.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-ty/src/variance.rs",
+      "offset": 42,
+      "limit": 8
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer.rs",
+      "offset": 1646,
+      "limit": 25
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates && grep -n 'fn \\|info_span' rust-analyzer/src/cli/analysis_stats.rs | head -60",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/rust-analyzer/src/cli/analysis_stats.rs",
+      "offset": 1338,
+      "limit": 135
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates && grep -n 'info_span' ide/src/inlay_hints.rs ide/src/annotations.rs ide/src/runnables.rs ide-diagnostics/src/lib.rs ide/src/lib.rs ide/src/file_structure.rs ide/src/syntax_highlighting.rs ide/src/folding_ranges.rs; grep -n 'tracing' ide-diagnostics/Cargo.toml; grep -n 'pub(crate) fn annotations\\|pub(crate) fn resolve_annotation\\|pub(crate) fn runnables\\|pub(crate) fn file_structure\\|pub(crate) fn folding_ranges' -A6 ide/src/annotations.rs ide/src/runnables.rs ide/src/file_structure.rs ide/src/folding_ranges.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates && grep -n 'pub fn full_diagnostics\\|pub fn semantic_diagnostics\\|pub fn syntax_diagnostics' -A8 ide-diagnostics/src/lib.rs",
+     "ok": true
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide-diagnostics/src/lib.rs",
+      "old_string": ") -> Vec<Diagnostic> {\n    let mut res = syntax_diagnostics(db, config, file_id);",
+      "new_string": ") -> Vec<Diagnostic> {\n    let _p = tracing::info_span!(\"full_diagnostics\").entered();\n    let mut res = syntax_diagnostics(db, config, file_id);"
      }
     },
     {
      "tool": "Edit",
      "input": {
-      "file_path": "crates/stdx/src/lib.rs",
-      "old_string": "pub fn print_backtrace() {",
-      "new_string": "pub fn print_backtrace() {\n    tracing::info!(agent = 1, \"smoke\");"
+      "file_path": "crates/ide/src/annotations.rs",
+      "old_string": ") -> Vec<Annotation> {\n    let mut annotations = FxIndexSet::default();",
+      "new_string": ") -> Vec<Annotation> {\n    let _p = tracing::info_span!(\"annotations\").entered();\n    let mut annotations = FxIndexSet::default();"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide/src/runnables.rs",
+      "old_string": "pub(crate) fn runnables(db: &RootDatabase, file_id: FileId) -> Vec<Runnable> {\n    let sema",
+      "new_string": "pub(crate) fn runnables(db: &RootDatabase, file_id: FileId) -> Vec<Runnable> {\n    let _p = tracing::info_span!(\"runnables\").entered();\n    let sema"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide/src/file_structure.rs",
+      "old_string": ") -> Vec<StructureNode> {\n    let mut res = Vec::new();",
+      "new_string": ") -> Vec<StructureNode> {\n    let _p = tracing::info_span!(\"file_structure\").entered();\n    let mut res = Vec::new();"
      }
     },
     {
      "tool": "bash",
-     "command": "grep -rn \"tracing::\" crates/stdx/src | head -5",
+     "command": "cd $WS/crates/rust-analyzer/src/cli && for l in 52 406 443 730 783 1171 1317 1338; do sed -n \"${l},$((l+9))p\" analysis_stats.rs; echo ----; done",
      "ok": true
     },
     {
-     "tool": "build"
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/rust-analyzer/src/cli/analysis_stats.rs",
+      "old_string": "    pub fn run(self, verbosity: Verbosity) -> anyhow::Result<()> {\n",
+      "new_string": "    pub fn run(self, verbosity: Verbosity) -> anyhow::Result<()> {\n        let _p = tracing::info_span!(\"AnalysisStatsCmd::run\").entered();\n"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/rust-analyzer/src/cli/analysis_stats.rs",
+      "old_string": "    fn run_data_layout(&self, db: &RootDatabase, adts: &[hir::Adt], verbosity: Verbosity) {\n",
+      "new_string": "    fn run_data_layout(&self, db: &RootDatabase, adts: &[hir::Adt], verbosity: Verbosity) {\n        let _p = tracing::info_span!(\"AnalysisStatsCmd::run_data_layout\").entered();\n"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/rust-analyzer/src/cli/analysis_stats.rs",
+      "old_string": "        verbosity: Verbosity,\n    ) {\n        let len = bodies",
+      "new_string": "        verbosity: Verbosity,\n    ) {\n        let _p = tracing::info_span!(\"AnalysisStatsCmd::run_const_eval\").entered();\n        let len = bodies"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/rust-analyzer/src/cli/analysis_stats.rs",
+      "old_string": "    fn run_mir_lowering(\n        &self,\n        db: &RootDatabase,\n        bodies: &[DefWithBody],\n        _signatures: &[GenericDef],\n        _variants: &[Variant],\n        verbosity: Verbosity,\n    ) {\n",
+      "new_string": "    fn run_mir_lowering(\n        &self,\n        db: &RootDatabase,\n        bodies: &[DefWithBody],\n        _signatures: &[GenericDef],\n        _variants: &[Variant],\n        verbosity: Verbosity,\n    ) {\n        let _p = tracing::info_span!(\"AnalysisStatsCmd::run_mir_lowering\").entered();\n"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/rust-analyzer/src/cli/analysis_stats.rs",
+      "old_string": "        signatures: &[GenericDef],\n        _variants: &[Variant],\n        verbosity: Verbosity,\n    ) {\n",
+      "new_string": "        signatures: &[GenericDef],\n        _variants: &[Variant],\n        verbosity: Verbosity,\n    ) {\n        let _p = tracing::info_span!(\"AnalysisStatsCmd::run_inference\").entered();\n"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/rust-analyzer/src/cli/analysis_stats.rs",
+      "old_string": "        signatures: &[GenericDef],\n        variants: &[Variant],\n        verbosity: Verbosity,\n    ) {\n",
+      "new_string": "        signatures: &[GenericDef],\n        variants: &[Variant],\n        verbosity: Verbosity,\n    ) {\n        let _p = tracing::info_span!(\"AnalysisStatsCmd::run_body_lowering\").entered();\n"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/rust-analyzer/src/cli/analysis_stats.rs",
+      "old_string": "    fn run_lang_items(&self, db: &RootDatabase, crates: &[Crate], verbosity: Verbosity) {\n",
+      "new_string": "    fn run_lang_items(&self, db: &RootDatabase, crates: &[Crate], verbosity: Verbosity) {\n        let _p = tracing::info_span!(\"AnalysisStatsCmd::run_lang_items\").entered();\n"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/rust-analyzer/src/cli/analysis_stats.rs",
+      "old_string": "        verbosity: Verbosity,\n    ) {\n        let len = file_ids.len();",
+      "new_string": "        verbosity: Verbosity,\n    ) {\n        let _p = tracing::info_span!(\"AnalysisStatsCmd::run_ide_things\").entered();\n        let len = file_ids.len();"
+     }
+    },
+    {
+     "tool": "build",
+     "ok": true
     },
     {
      "tool": "run",
-     "command": "ls $WS/target/debug | head -3",
+     "command": "./target/debug/rust-analyzer analysis-stats /work/fixture > /tmp/ra-spans-plain.log 2>&1; echo exit=$?; tail -20 /tmp/ra-spans-plain.log",
+     "ok": true
+    },
+    {
+     "tool": "run",
+     "command": "RA_LOG=rust_analyzer=info,hir_def=info,hir_ty=info,ide=info,ide_diagnostics=info,syntax=info ./target/debug/rust-analyzer analysis-stats /work/fixture > /tmp/ra-spans-log.log 2>&1; echo exit=$?; wc -l /tmp/ra-spans-log.log; grep -oE 'AnalysisStatsCmd::[a-z_]+|collect_defs|block_def_map_query|body_expr_scopes_query|lower_function|InferenceContext::resolve_all|variances_of_query|monomorphized_mir_body_query|const_eval_query|const_eval_static_query|full_diagnostics|annotations|runnables|file_structure|SyntaxEditor::finish|Parse::reparse|incremental_reparse|parse_expr_from_str' /tmp/ra-spans-log.log | sort | uniq -c",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -m3 'variances_of_query' /tmp/ra-spans-log.log | cut -c1-400; grep -m2 'run_mir_lowering' /tmp/ra-spans-log.log | cut -c1-400; grep -m1 'run_data_layout' /tmp/ra-spans-log.log | cut -c1-300",
+     "ok": true
+    },
+    {
+     "tool": "run",
+     "command": "RA_PROFILE='*>1' ./target/debug/rust-analyzer analysis-stats --run-all-ide-things /work/fixture > /tmp/ra-spans-profile.log 2>&1; echo exit=$?; grep -oE 'AnalysisStatsCmd::[a-z_]+|collect_defs|block_def_map_query|body_expr_scopes_query|lower_function|InferenceContext::resolve_all|variances_of_query|monomorphized_mir_body_query|const_eval_query|full_diagnostics|annotations|runnables|file_structure' /tmp/ra-spans-profile.log | sort | uniq -c",
      "ok": true
     },
     {
      "tool": "git",
-     "command": "git status",
+     "command": "git diff --stat",
      "ok": true
     }
    ]
@@ -53,46 +339,241 @@
    "name": "agent-2",
    "steps": [
     {
+     "tool": "bash",
+     "command": "ls /work/fixture; head -60 AI_POLICY.md; git branch --show-current",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"\\.unwrap()\" crates/syntax/src --include=*.rs | grep -v \"tests\\|test_\\|/tests/\" | head -60",
+     "ok": true
+    },
+    {
      "tool": "Read",
      "input": {
-      "file_path": "crates/stdx/src/lib.rs",
-      "offset": 20,
-      "limit": 40
+      "file_path": "crates/syntax/src/lib.rs",
+      "offset": 85,
+      "limit": 160
      }
     },
     {
-     "tool": "Grep",
+     "tool": "Read",
      "input": {
-      "pattern": "pub fn timeit",
-      "path": "crates/stdx",
-      "output_mode": "content",
-      "-n": true
+      "file_path": "crates/syntax/src/parsing.rs"
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/syntax/src && cat syntax_node.rs | sed -n 1,80p; sed -n 50,75p ptr.rs; sed -n 55,75p ast.rs; sed -n 120,145p validation.rs",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/syntax/src/syntax_editor.rs",
+      "offset": 55,
+      "limit": 80
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/syntax/src/syntax_editor.rs",
+      "offset": 280,
+      "limit": 170
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/syntax/src/syntax_editor.rs",
+      "offset": 38,
+      "limit": 20
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && grep -rn \"\\.unwrap()\" --include=*.rs . | grep -v \"/tests\\|test_db\\|tests.rs\" | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && sed -n 280,292p nameres/collector.rs; echo ---; sed -n 388,396p nameres/collector.rs; echo ---; sed -n 640,648p nameres/collector.rs; echo ---; sed -n 1610,1625p nameres/collector.rs; echo ---; sed -n 2665,2678p nameres/collector.rs; echo ---; sed -n 235,252p item_tree/lower.rs; echo ---; sed -n 140,150p expr_store/body.rs; echo; sed -n 85,100p src.rs; echo ---; sed -n 1425,1435p expr_store/lower.rs; echo ---; sed -n 180,192p upvars.rs; echo ---; sed -n 670,680p import_map.rs; sed -n 105,118p import_map.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && sed -n 1570,1600p nameres/collector.rs; echo ---; sed -n 70,85p src.rs; echo ---; grep -n \"derive_call_ids\" nameres/collector.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && sed -n 1,200p expr_store/scope.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && sed -n 200,280p expr_store/scope.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"pub fn \\(start\\|end\\|new_inclusive\\|is_empty\\)\" -A6 lib/la-arena/src/lib.rs | head -50",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && grep -n \"add_bindings\\|add_pat_bindings\\|new_scope\\|new_block_scope\\|new_labeled_scope\" expr_store/scope.rs | head -30",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && sed -n 280,420p expr_store/scope.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && grep -n \"expr_roots\\|fn alloc_root\\|add_root\\|roots.push\\|expr_roots.push\" -r expr_store* | head -20",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && sed -n 3525,3550p expr_store/lower.rs; grep -n \"fn lower_body\\b\" -A5 expr_store/lower.rs | head; grep -n \"body_expr = \\|let body_expr\\|store_root\\|alloc_root\" expr_store/lower.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-def/src/item_tree/lower.rs",
+      "offset": 215,
+      "limit": 45
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && grep -n \"children\" nameres.rs | head; grep -n \"children.insert\\|\\.children\\b.*insert\" -r nameres | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && grep -n \"fn export_proc_macro\" -B2 -A12 nameres/collector.rs; grep -n \"export_proc_macro(\" nameres/collector.rs; grep -n \"fn seed_with_top_level\\|fn seed_with_inner\" nameres/collector.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-def/src && sed -n 2110,2135p nameres/collector.rs",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-def/src/nameres/collector.rs",
+      "offset": 276,
+      "limit": 6
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && grep -rn \"\\.unwrap()\" --include=*.rs infer* infer/ 2>/dev/null | grep -v \"/tests\" | head -50",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && grep -rn \"\\.unwrap()\" infer.rs infer/ next_solver/infer 2>/dev/null | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && sed -n 1385,1420p infer/expr.rs; echo ---; sed -n 1505,1520p infer/expr.rs; echo ---; sed -n 125,145p next_solver/infer/snapshot/undo_log.rs; echo ---; sed -n 30,45p next_solver/infer/opaque_types/table.rs; echo ---; sed -n 735,745p infer/closure/analysis.rs; sed -n 520,530p infer/closure/analysis.rs; echo ---; sed -n 1775,1785p infer.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && sed -n 1470,1480p infer/expr.rs; grep -n \"coerce:\" infer/expr.rs | head; sed -n 680,695p next_solver/infer/region_constraints/mod.rs; grep -rn \"fn value_ty\" -A25 . | grep -n \"Const\\|Static\\|None\" | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/hir-ty/src && grep -n \"\\.coerce\\b\\|coerce.take\\|\\.coerce =\" infer/expr.rs | head -20; grep -n \"collect_const_or_static(\" infer.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates && grep -n \"ValueTyDefId\" hir-ty/src/infer.rs | head -3; grep -n \"enum ValueTyDefId\" -B2 hir-ty/src/*.rs; grep -rn \"\\.unwrap()\" ide/src/*.rs ide-db/src/*.rs 2>/dev/null | grep -v \"tests\\|fixture\\|test_\" | head -40",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cd $WS/crates/ide/src && sed -n 180,188p extend_selection.rs; echo ---; sed -n 45,80p file_structure.rs; echo ---; sed -n 100,112p join_lines.rs; echo ---; sed -n 100,110p doc_links.rs; sed -n 505,540p doc_links.rs",
+     "ok": true
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide/src/extend_selection.rs",
+      "old_string": "    node.ancestors().take_while(|n| n.text_range() == node.text_range()).last().unwrap()",
+      "new_string": "    node.ancestors()\n        .take_while(|n| n.text_range() == node.text_range())\n        .last()\n        .expect(\"`ancestors` starts with `node` itself, whose range trivially matches\")"
      }
     },
     {
      "tool": "Edit",
      "input": {
-      "file_path": "crates/stdx/src/lib.rs",
-      "old_string": "pub fn print_backtrace() {",
-      "new_string": "pub fn print_backtrace() {\n    tracing::info!(agent = 2, \"smoke\");"
+      "file_path": "crates/ide/src/file_structure.rs",
+      "old_string": "                if structure_node(&node, config).is_some() {\n                    stack.pop().unwrap();\n                }",
+      "new_string": "                if structure_node(&node, config).is_some() {\n                    stack.pop().expect(\"the matching `Enter` event pushed this node\");\n                }"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide/src/file_structure.rs",
+      "old_string": "                if structure_token(token).is_some() {\n                    stack.pop().unwrap();\n                }\n            }\n        }\n    }\n    res",
+      "new_string": "                if structure_token(token).is_some() {\n                    stack.pop().expect(\"the matching `Enter` event pushed this token\");\n                }\n            }\n        }\n    }\n    debug_assert!(stack.is_empty(), \"every `Enter` push is matched by a `Leave` pop\");\n    res"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide/src/doc_links.rs",
+      "old_string": "        let empty = InlineStr::try_from(\"\").unwrap();",
+      "new_string": "        let empty = InlineStr::try_from(\"\").expect(\"the empty string always fits in an `InlineStr`\");"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide/src/join_lines.rs",
+      "old_string": "                        + TextSize::try_from(n_spaces_after_line_break).unwrap();",
+      "new_string": "                        + TextSize::try_from(n_spaces_after_line_break)\n                            .expect(\"a count of chars within a token fits in `TextSize`\");"
      }
     },
     {
      "tool": "bash",
-     "command": "grep -rn \"tracing::\" crates/stdx/src | head -5",
+     "command": "cd $WS/crates/ide/src && grep -n \"n_spaces_after_line_break\" join_lines.rs | head -3",
      "ok": true
     },
     {
-     "tool": "build"
+     "tool": "build",
+     "ok": true
     },
     {
      "tool": "run",
-     "command": "ls $WS/target/debug | head -3",
+     "command": "./target/debug/rust-analyzer analysis-stats /work/fixture > /tmp/ra-stats-invariants-1.log 2>&1; echo exit=$?; tail -25 /tmp/ra-stats-invariants-1.log; grep -ci \"panick\" /tmp/ra-stats-invariants-1.log",
+     "ok": true
+    },
+    {
+     "tool": "run",
+     "command": "RA_LOG=hir_ty=info,hir_def=info ./target/debug/rust-analyzer analysis-stats /work/fixture > /tmp/ra-stats-invariants-2.log 2>&1; echo exit=$?; wc -l /tmp/ra-stats-invariants-2.log; grep -E \"INFO|WARN\" /tmp/ra-stats-invariants-2.log | head -5; grep -ciE \"panick|assertion\" /tmp/ra-stats-invariants-2.log; tail -6 /tmp/ra-stats-invariants-2.log",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -iE \"panick|assertion\" /tmp/ra-stats-invariants-2.log | cut -c1-250",
      "ok": true
     },
     {
      "tool": "git",
-     "command": "git status",
+     "command": "git diff --stat",
      "ok": true
     }
    ]
@@ -101,46 +582,510 @@
    "name": "agent-3",
    "steps": [
     {
+     "tool": "bash",
+     "command": "git branch --show-current && ls /work/fixture 2>&1 | head; ls target 2>&1 | head -3",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"\\.to_string()\\.as_str()\\|\\.clone()\\.iter()\\|\\.to_vec()\\.iter()\\|\\.collect::<Vec<_>>()\\.into_iter()\\|\\.collect::<Vec<_>>()\\.iter()\\|&format!(\\|\\.to_owned()\\.as_str()\\|\\.cloned()\\.collect::<Vec<_>>()\\.iter\" crates/syntax/src crates/hir-def/src crates/hir-ty/src crates/ide*/src crates/rust-analyzer/src | grep -v \"/tests\" | grep -v test_ | head -80",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"to_string() ==\\|== .*\\.to_string()\\|\\.to_string()\\.starts_with\\|\\.to_string()\\.ends_with\\|\\.to_string()\\.contains\\|\\.to_string()\\.len()\\|\\.to_string()\\.is_empty\\|text()\\.to_string()\\.\\|\\.collect::<String>()\\.as_str\\|\\.collect::<Vec<_>>()\\.len()\\|\\.collect::<Vec<_>>()\\.is_empty()\" crates/syntax/src crates/hir-def/src crates/hir-ty/src crates/hir/src crates/ide*/src crates/rust-analyzer/src | grep -v \"tests\" | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"\\.clone()\\|\\.to_vec()\\|to_string()\\|to_owned()\" crates/syntax/src --include=*.rs | grep -v \"/tests\\|make.rs\\|test_data\\|fuzz\" | head -100",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 92,110p crates/syntax/src/lib.rs; echo ----; sed -n 168,180p crates/syntax/src/ast.rs; echo ----; grep -n \"fn from_element\\|fn from_node\\|fn from_token\" -A12 crates/syntax/src/ast/edit.rs | head -50; echo ---; sed -n 495,515p crates/syntax/src/syntax_editor.rs; sed -n 480,495p crates/syntax/src/syntax_editor/edit_algo.rs; sed -n 310,325p crates/syntax/src/syntax_editor/edit_algo.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"\\.clone()\\|\\.to_vec()\\|to_string()\\|to_owned()\\|collect\" crates/syntax/src/validation.rs crates/syntax/src/validation/ crates/syntax/src/ast/node_ext.rs crates/syntax/src/ast/token_ext.rs crates/syntax/src/ast/expr_ext.rs crates/syntax/src/ast/traits.rs crates/syntax/src/ast/prec.rs crates/syntax/src/algo.rs crates/syntax/src/ptr.rs crates/syntax/src/syntax_editor/mapping.rs crates/syntax/src/ast/syntax_factory.rs 2>/dev/null | head -80",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 845,870p crates/syntax/src/ast/node_ext.rs; echo ---; sed -n 215,230p crates/syntax/src/ast/node_ext.rs; echo ---; sed -n 60,95p crates/syntax/src/syntax_editor/mapping.rs; echo ---; sed -n 320,330p crates/syntax/src/ast/prec.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"fn trailing_brace\" -A5 crates/syntax/src/ast/prec.rs; grep -n \"IndentLevel\\|^use\" crates/syntax/src/syntax_editor.rs | head; grep -rn \"fn doc_comments\\|fn text(&self) -> &str\" crates/syntax/src/ast/*.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"String\\|Vec<\\|collect\\|to_vec\\|clone()\" crates/syntax/src/ast/token_ext.rs crates/syntax/src/ast/edit.rs crates/syntax/src/hacks.rs crates/syntax/src/utils.rs crates/syntax/src/ted.rs crates/syntax/src/ast/edit_in_place.rs 2>/dev/null | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 280,300p crates/syntax/src/ast/edit.rs; echo ---; sed -n 420,480p crates/syntax/src/ast/token_ext.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 405,422p crates/syntax/src/ast/token_ext.rs; grep -n \"^use\\|Cow\" crates/syntax/src/ast/token_ext.rs | head; grep -rn \"to_string\\|format!\\|to_owned\\|String::from\\|collect\" crates/syntax/src/validation.rs crates/syntax/src/validation/*.rs | head -30",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"collect::<Vec\\|\\.collect()\\|Vec::new\\|vec!\\[\" crates/syntax/src --include=*.rs | grep -v \"make.rs\\|tests\\|syntax_factory\" | head -40",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 140,175p crates/syntax/src/syntax_editor/edit_algo.rs; echo ---; sed -n 636,665p crates/syntax/src/syntax_editor/edit_algo.rs; echo; sed -n 278,300p crates/syntax/src/syntax_editor/edits.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 175,190p crates/syntax/src/lib.rs; grep -rn \"to_string()\\|to_owned()\\|clone()\" crates/syntax/src/parsing/*.rs crates/syntax/src/ast/node_ext.rs | head -20",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 45,135p crates/syntax/src/parsing/reparsing.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cat crates/syntax/src/hacks.rs; sed -n 385,460p crates/syntax/src/ast/node_ext.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 120,200p crates/syntax/src/validation.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"fn map_original_element\\|fn map_original\\|fn map_original_path\\|fn resolve\\|fn path_of\\|fn from_element\\|fn from_node\\|impl SyntaxPath\" -A12 crates/syntax/src/syntax_editor/edit_algo.rs | head -90",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 95,175p crates/syntax/src/syntax_editor/mapping.rs; sed -n 10,35p crates/syntax/src/syntax_editor/edits.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"pub fn where_clause\" -A15 crates/syntax/src/ast/syntax_factory/constructors.rs | head -25",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"fn iterator_input\" -A12 crates/syntax/src/ast/syntax_factory/",
+     "ok": true
+    },
+    {
      "tool": "Read",
      "input": {
-      "file_path": "crates/stdx/src/lib.rs",
-      "offset": 20,
+      "file_path": "crates/syntax/src/syntax_editor.rs",
+      "offset": 496,
+      "limit": 15
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/syntax/src/syntax_editor/edits.rs",
+      "offset": 17,
+      "limit": 6
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/syntax/src/ast/token_ext.rs",
+      "offset": 418,
+      "limit": 5
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"\\.to_vec()\\|\\.to_string()\\|\\.to_owned()\\|collect::<Vec<_>>()\\|\\.clone()\\.into_iter()\\|\\.cloned()\\.collect\\|\\.clone())\\.collect\\|\\.iter()\\.cloned()\" crates/hir-def/src --include=*.rs | grep -v \"/tests\\|test_db\\|pretty.rs\\|display\\|macro_expansion_tests\" | head -80",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1120,1140p crates/hir-def/src/resolver.rs; echo ---; sed -n 590,605p crates/hir-def/src/find_path.rs; echo ---; sed -n 805,820p crates/hir-def/src/item_scope.rs; echo ---; sed -n 1095,1115p crates/hir-def/src/lang_item.rs; echo ---; sed -n 435,450p crates/hir-def/src/expr_store/lower.rs; echo ---; sed -n 1785,1800p crates/hir-def/src/expr_store/lower.rs; echo ---; sed -n 470,480p crates/hir-def/src/expr_store/scope.rs; sed -n 430,445p crates/hir-def/src/hir/format_args.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"(&[a-z_.()]*\\.clone())\\|&[a-z_.]*\\.clone()[,)]\\|\\.clone()\\.as_\\|\\.clone()\\.iter()\\|\\.clone()\\.len()\\|\\.clone()\\.is_\\|\\.to_smolstr()\\|\\.as_str()\\.to_owned()\\|\\.as_str())\\.to_\\|Symbol::intern(&.*to_string\\|Symbol::intern(&format\" crates/hir-def/src crates/hir-ty/src crates/hir-expand/src --include=*.rs | grep -v \"/tests\" | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"\\.clone()\" crates/hir-def/src/resolver.rs crates/hir-def/src/item_tree/lower.rs crates/hir-def/src/nameres/path_resolution.rs crates/hir-def/src/expr_store/lower/path.rs crates/hir-def/src/item_scope.rs crates/hir-def/src/find_path.rs | head -80",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 636,650p crates/hir-def/src/resolver.rs; echo ---; sed -n 745,760p crates/hir-def/src/item_scope.rs; echo ---; sed -n 50,60p crates/hir-def/src/expr_store/lower/path.rs; sed -n 305,316p crates/hir-def/src/expr_store/lower/path.rs; echo ---; sed -n 1295,1330p crates/hir-def/src/resolver.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"\\.clone()\\|\\.to_vec()\\|collect::<Vec\" crates/hir-def/src/nameres/collector.rs | head -80",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1225,1300p crates/hir-def/src/nameres/collector.rs; grep -n \"fn contains_type\\|fn contains_value\\|fn contains_macro\" -A6 crates/hir-def/src/nameres/*.rs crates/hir-def/src/*.rs | head -40",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"to_string()\\|to_owned()\\|format!(\\|String::from\\|\\.to_vec()\" crates/hir-def/src --include=*.rs | grep -v \"/tests\\|tests.rs\\|pretty\\|macro_expansion_tests\\|test_db\\|import_map.rs:9\\|import_map.rs:1\" | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 30,80p crates/hir-def/src/expr_store/lower/format_args.rs; echo ----; sed -n 185,215p crates/hir-def/src/expr_store/lower/asm.rs; echo ---; sed -n 540,560p crates/hir-def/src/attrs/docs.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 165,180p crates/hir-def/src/item_tree/lower.rs; echo ---; sed -n 475,525p crates/hir-def/src/item_tree/lower.rs; echo ---; sed -n 140,180p crates/hir-def/src/expr_store/lower/path.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 440,475p crates/hir-def/src/item_tree/lower.rs; grep -n \"mapping:\" crates/hir-def/src/item_tree/lower.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 173,200p crates/hir-def/src/item_tree/lower.rs",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-def/src/item_tree/lower.rs",
+      "offset": 482,
       "limit": 40
      }
     },
     {
-     "tool": "Grep",
+     "tool": "Read",
      "input": {
-      "pattern": "pub fn timeit",
-      "path": "crates/stdx",
-      "output_mode": "content",
-      "-n": true
+      "file_path": "crates/hir-def/src/resolver.rs",
+      "offset": 640,
+      "limit": 6
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-def/src/item_scope.rs",
+      "offset": 751,
+      "limit": 4
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"pub(crate) fn resolutions\\|pub fn resolutions\" -A2 crates/hir-def/src/item_scope.rs; grep -n \"fn macro_use_prelude\" -A2 crates/hir-def/src/nameres.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"\\.to_vec()\\|sort_by_key(.*clone()\\|\\.clone()\\.into_iter()\\|\\.clone()\\.iter()\\|collect::<Vec<_>>()\\.into_iter()\\|collect::<Vec<_>>()\\.iter()\\|\\.to_string()\\|\\.to_owned()\" crates/hir-ty/src --include=*.rs | grep -v \"/tests\\|tests.rs\\|test_db\\|display.rs\\|mir/pretty\" | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1990,2030p crates/hir-ty/src/infer/expr.rs; echo ---; sed -n 1915,1945p crates/hir-ty/src/method_resolution/probe.rs; echo ---; sed -n 390,400p crates/hir-ty/src/lower.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn -B1 -A3 \"collect::<Vec<_>>();\" crates/hir-ty/src --include=*.rs | grep -v \"/tests\" | grep -A4 -B1 \"collect::<Vec\" | head -150",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 905,935p crates/hir-ty/src/lower.rs; echo ---; sed -n 1205,1240p crates/hir-ty/src/infer/pat.rs; echo ---; sed -n 365,400p crates/hir-ty/src/infer/callee.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 2028,2130p crates/hir-ty/src/infer/expr.rs | grep -n \"formal_input_tys\\|expected_input_tys\"",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"\\.clone()\" crates/hir-ty/src/infer.rs crates/hir-ty/src/infer/*.rs crates/hir-ty/src/lower.rs crates/hir-ty/src/lower/*.rs crates/hir-ty/src/method_resolution*.rs crates/hir-ty/src/method_resolution/*.rs crates/hir-ty/src/diagnostics/*.rs 2>/dev/null | head -120",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"\\.clone()\" crates/hir-ty/src --include=*.rs | grep -v \"/tests\\|mir/eval\" | wc -l; grep -rn \"\\.clone()\" crates/hir-ty/src --include=*.rs | grep -v \"/tests\\|mir/eval\\|next_solver\" | head -150",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1770,1830p crates/hir-ty/src/mir/lower.rs; sed -n 2165,2180p crates/hir-ty/src/mir/lower.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1540,1580p crates/hir-ty/src/infer.rs; echo ---; sed -n 720,735p crates/hir-ty/src/method_resolution.rs; echo ---; sed -n 1885,1900p crates/hir-ty/src/infer.rs; echo; sed -n 25,45p crates/hir-ty/src/target_feature.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1,24p crates/hir-ty/src/target_feature.rs; grep -n \"TARGET_FEATURE_IMPLICATIONS\" -A5 crates/hir-ty/src/target_feature.rs | head -12",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"\\.clone()\" crates/hir-ty/src/next_solver crates/hir-ty/src/mir/eval.rs crates/hir-ty/src/mir/eval/*.rs | head -60; grep -rn \"as_str() ==\\|\\.to_string() ==\\|== \\*\\?.*\\.to_string()\" crates/hir-ty/src | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 65,95p crates/hir-ty/src/next_solver/fulfill.rs; echo ---; sed -n 1715,1730p crates/hir-ty/src/mir/eval.rs; echo ---; sed -n 2240,2255p crates/hir-ty/src/mir/eval.rs; echo ---; sed -n 1112,1130p crates/hir-ty/src/next_solver/infer/mod.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1700,1760p crates/hir-ty/src/mir/eval.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 585,600p crates/hir-ty/src/infer/unify.rs; echo ---; sed -n 3028,3038p crates/hir-ty/src/lower.rs; echo ---; sed -n 1168,1192p crates/hir-ty/src/infer/pat.rs; echo ---; sed -n 1000,1020p crates/hir-ty/src/infer/expr.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1150,1168p crates/hir-ty/src/infer/pat.rs; sed -n 1192,1206p crates/hir-ty/src/infer/pat.rs; grep -n \"field_map\\|used_fields\" crates/hir-ty/src/infer/pat.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 985,1000p crates/hir-ty/src/infer/expr.rs; grep -n \"remaining_fields\\|seen_fields\" crates/hir-ty/src/infer/expr.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 1055,1175p crates/hir-ty/src/infer/expr.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"pub fn fields(self, db\" -A3 crates/hir-def/src/lib.rs crates/hir-def/src/signatures.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer/pat.rs",
+      "offset": 1170,
+      "limit": 17
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-ty/src/infer/expr.rs",
+      "offset": 1006,
+      "limit": 5
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/hir-ty/src/mir/lower.rs",
+      "offset": 1801,
+      "limit": 2
+     }
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"pub param_locals\" crates/hir-ty/src/mir/",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"param_locals:\" crates/hir-ty/src/",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 370,385p crates/ide-db/src/defs.rs; echo ---; sed -n 45,60p crates/ide/src/test_explorer.rs; echo ---; grep -rn \"\\.to_string() ==\\|== .*\\.to_string()\\|\\.to_string()\\.as_str()\\|\\.clone()\\.as_str()\\|\\.to_owned()\\.as_str()\\|&\\*\\?[a-z_.]*\\.to_string())\" crates/rust-analyzer/src crates/ide/src crates/ide-db/src crates/ide-completion/src | grep -v \"tests\" | head -30",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"impl.*CrateDisplayName\\|pub struct CrateDisplayName\\|pub struct CrateName\" -A8 crates/base-db/src/input.rs | head -70",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 170,215p crates/base-db/src/input.rs; grep -rn \"display_name.as_ref().*\\(as_str\\|to_string\\)\" crates/ide/src crates/rust-analyzer/src | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"impl fmt::Display for Symbol\\|impl std::fmt::Display for Symbol\\|impl Display for Symbol\" -A5 crates/intern/src/*.rs; grep -rn \"fn display(.*Name\\|impl.*Display.*for.*Name\\b\" crates/hir-expand/src/name.rs | head",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 60,85p crates/ide/src/inlay_hints/bind_pat.rs; echo ---; sed -n 205,225p crates/ide-completion/src/render.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"\\.clone()\\|\\.to_vec()\\|to_string()\\|to_owned()\\|collect::<Vec\" crates/rust-analyzer/src/lsp/to_proto.rs | head -80",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 300,360p crates/rust-analyzer/src/lsp/to_proto.rs; echo ----; sed -n 370,475p crates/rust-analyzer/src/lsp/to_proto.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -rn \"pub import_to_add\" crates/ide-completion/src/item.rs; grep -rn \"pub struct CompletionItemImport\\|pub struct ImportToAdd\" -A6 crates/ide-completion/src/; grep -n \"fn completion_item_hash\" -A40 crates/rust-analyzer/src/lsp/utils.rs crates/rust-analyzer/src/lib.rs 2>/dev/null | grep -n import",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "which rg >/dev/null && rg -n -U \"collect::<Vec<_>>\\(\\)\\s*\\.(into_iter|iter|len|is_empty|first|last)\\(\\)\" crates/ide crates/ide-db crates/ide-completion crates/ide-diagnostics crates/ide-assists crates/ide-ssr crates/rust-analyzer crates/hir crates/hir-ty crates/hir-def | grep -v tests | head -30",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 700,735p crates/ide/src/signature_help.rs; echo ---; sed -n 390,415p crates/ide/src/rename.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "grep -n \"\\.clone()\\|to_vec()\\|to_string()\\|to_owned()\" crates/ide-db/src/search.rs crates/ide/src/syntax_highlighting/highlight.rs crates/ide/src/syntax_highlighting.rs crates/ide-db/src/symbol_index.rs | head -60",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 270,300p crates/ide/src/syntax_highlighting.rs; sed -n 370,380p crates/ide/src/syntax_highlighting.rs; sed -n 855,870p crates/ide/src/syntax_highlighting/highlight.rs; grep -n \"fn parents_match\" -A12 crates/ide/src/syntax_highlighting/highlight.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 255,270p crates/ide/src/syntax_highlighting.rs; sed -n 300,372p crates/ide/src/syntax_highlighting.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "sed -n 372,440p crates/ide/src/syntax_highlighting.rs",
+     "ok": true
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/ide/src/syntax_highlighting.rs",
+      "offset": 278,
+      "limit": 3
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/ide/src/signature_help.rs",
+      "offset": 715,
+      "limit": 12
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "crates/ide/src/test_explorer.rs",
+      "offset": 50,
+      "limit": 5
      }
     },
     {
      "tool": "Edit",
      "input": {
-      "file_path": "crates/stdx/src/lib.rs",
-      "old_string": "pub fn print_backtrace() {",
-      "new_string": "pub fn print_backtrace() {\n    tracing::info!(agent = 3, \"smoke\");"
+      "file_path": "crates/ide/src/syntax_highlighting.rs",
+      "old_string": "        match event.clone() {\n            Enter(NodeOrToken::Node(node)) if ast::TokenTree::can_cast(node.kind()) => {",
+      "new_string": "        match &event {\n            Enter(NodeOrToken::Node(node)) if ast::TokenTree::can_cast(node.kind()) => {"
      }
     },
     {
-     "tool": "bash",
-     "command": "grep -rn \"tracing::\" crates/stdx/src | head -5",
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide/src/syntax_highlighting.rs",
+      "old_string": "        let element = match element.clone() {",
+      "new_string": "        let element = match element {"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide/src/signature_help.rs",
+      "old_string": "            let n_commas = commas\n                .collect::<Vec<_>>()\n                .into_iter()\n                .rev()\n                .take_while(|t| t.text_range().start() > token.text_range().start())\n                .count();",
+      "new_string": "            let n_commas =\n                commas.filter(|t| t.text_range().start() > token.text_range().start()).count();"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "crates/ide/src/test_explorer.rs",
+      "old_string": "is_some_and(|x| x.to_string() == crate_id)",
+      "new_string": "is_some_and(|x| x.crate_name().as_str() == crate_id)"
+     }
+    },
+    {
+     "tool": "build",
      "ok": true
     },
     {
-     "tool": "build"
+     "tool": "bash",
+     "command": "cat /work/fixture/Cargo.toml; find /work/fixture/src -name '*.rs' | head; wc -l /work/fixture/src/*.rs",
+     "ok": true
+    },
+    {
+     "tool": "bash",
+     "command": "cat /work/fixture/src/main.rs /work/fixture/src/shapes/mod.rs | head -80",
+     "ok": true
     },
     {
      "tool": "run",
-     "command": "ls $WS/target/debug | head -3",
+     "command": "./target/debug/rust-analyzer analysis-stats /work/fixture > /tmp/ra-stats-run1.txt 2>&1; echo exit=$?; cat /tmp/ra-stats-run1.txt | tail -40",
+     "ok": true
+    },
+    {
+     "tool": "run",
+     "command": "RA_LOG=hir_ty=info ./target/debug/rust-analyzer analysis-stats /work/fixture > /tmp/ra-stats-run2.txt 2>&1; echo exit=$?; grep -c \"INFO\" /tmp/ra-stats-run2.txt; grep \"INFO\" /tmp/ra-stats-run2.txt | head -5; grep -vE \"INFO|^\\s*$\" /tmp/ra-stats-run2.txt | tail -25 > /tmp/ra-stats-run2-stats.txt; diff <(sed -E 's/[0-9.]+(s|ms|\u00b5s|ns),/T,/;s/: +[0-9.]+(s|ms|\u00b5s|ns)$/: T/' /tmp/ra-stats-run1.txt | tail -25) <(sed -E 's/[0-9.]+(s|ms|\u00b5s|ns),/T,/;s/: +[0-9.]+(s|ms|\u00b5s|ns)$/: T/' /tmp/ra-stats-run2-stats.txt) && echo \"stats identical (timings masked)\"",
+     "ok": true
+    },
+    {
+     "tool": "run",
+     "command": "./target/debug/rust-analyzer analysis-stats --run-all-ide-things --mir-stats /work/fixture > /tmp/ra-stats-run3.txt 2>&1; echo exit=$?; tail -14 /tmp/ra-stats-run3.txt",
+     "ok": true
+    },
+    {
+     "tool": "run",
+     "command": "./target/debug/rust-analyzer analysis-stats --run-all-ide-things /work/fixture > /tmp/ra-stats-run3.txt 2>&1; echo exit=$?; tail -14 /tmp/ra-stats-run3.txt",
      "ok": true
     },
     {
      "tool": "git",
-     "command": "git status",
+     "command": "git diff --stat",
      "ok": true
     }
    ]

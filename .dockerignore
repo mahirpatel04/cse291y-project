@@ -1,0 +1,5 @@
+# Keep the benchmark image's build context to the harness and treesfs sources.
+**/target/
+**/__pycache__/
+benchmarking/results/
+benchmarking/charts/

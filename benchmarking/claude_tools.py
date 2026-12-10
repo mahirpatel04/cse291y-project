@@ -72,7 +72,8 @@ def grep(ws: Path, input: dict) -> str:
 
 def shell(ws: Path, command: str, env: dict[str, str] | None = None, expect_ok: bool | None = True) -> None:
     env = {**os.environ, **(env or {}), "WS": str(ws)}
-    proc = subprocess.run(["sh", "-c", command], cwd=ws, env=env)
+    # bash, like the Bash tool the commands were recorded from (they use bashisms such as <(...)).
+    proc = subprocess.run(["bash", "-c", command], cwd=ws, env=env)
     if expect_ok is not None and (proc.returncode == 0) != expect_ok:
         expected = "success" if expect_ok else "failure, as recorded"
         raise ReplayError(f"{command!r} exited {proc.returncode}, expected {expected}")

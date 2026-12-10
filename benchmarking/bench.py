@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import re
+import shutil
 import signal
 import statistics
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from queue import Empty
 
 from claude_tools import ReplayError, apply, dump_stats, fork, shell
 
@@ -31,12 +33,21 @@ def _relative(path: str, cwd: str) -> str | None:
             return None
 
 
-WAIT_LOOP = re.compile(r"^\s*(?:until|while)\b[^\n]*\bsleep\b")
+# Waiting on a background build: replay builds synchronously, so these would only add idle time.
+WAIT_LOOP = re.compile(r"^\s*(?:(?:until|while)\b[^\n]*\bsleep\b|sleep\b)")
 SCRATCH = re.compile(r"/(?:private/)?tmp/claude-[\w-]+/(?:[\w-]+/)*scratchpad/?")
 TASK_OUTPUT = re.compile(r"/(?:private/)?tmp/claude-\S*/tasks/")
 REFUSED = re.compile(r"Refusing to run|doesn't want to proceed|Permission to use \S+ (?:was|has been) denied")
 FOREIGN = ("/Users/", "/home/")
+
+# How to read the shell commands.
+#   BUILD:  the command replay runs for every build step (the recorded variants are just how it was invoked)
+#   BUILDS: commands that count as a build      RUNS: commands that run what was built
+#   TOOL:   commands that count as build time without being the canonical build (cargo test, cargo fmt…)
+BUILD = "cargo build -p rust-analyzer"
+BUILDS = ("cargo build", "cargo check")
 RUNS = ("cargo run", "rust-analyzer analysis-stats", "target/debug/rust-analyzer")
+TOOL = "cargo "
 
 
 def _rewrite(command: str, cwd: str, fixture: str | None) -> str:
@@ -50,15 +61,15 @@ def _rewrite(command: str, cwd: str, fixture: str | None) -> str:
 
 def classify_bash(command: str, cwd: str, fixture: str | None = None) -> dict | None:
     command = _rewrite(command, cwd, fixture)
-    if WAIT_LOOP.search(command) or TASK_OUTPUT.search(command) or any(p in command for p in FOREIGN):
+    if WAIT_LOOP.search(command) or TASK_OUTPUT.search(command) or any(f in command for f in FOREIGN):
         return None
     if any(run in command for run in RUNS):
         return {"tool": "run", "command": command}
-    if "cargo build" in command or "cargo check" in command:
+    if any(build in command for build in BUILDS):
         return {"tool": "build"}
     if git := GIT_READ.search(command):
         return {"tool": "git", "command": git.group(0).strip()}
-    if "cargo " in command:
+    if TOOL in command:
         return {"tool": "cargo", "command": command}
     return {"tool": "bash", "command": command}
 
@@ -102,20 +113,32 @@ def extract_subagent(jsonl: Path, fixture: str | None = None) -> list[dict]:
     return [step for b in uses if (step := _step(b["name"], b["input"], cwd, b["id"] in failed, fixture))]
 
 
-def extract(
-    session_dir: Path, out: Path, build: str = "cargo build -p rust-analyzer", fixture: str | None = None
-) -> None:
+def extract(session_dir: Path, out: Path, fixture: str | None = None) -> None:
     files = sorted((session_dir / "subagents").glob("*.jsonl"))
     subagents = [{"name": f"agent-{i}", "steps": extract_subagent(f, fixture)} for i, f in enumerate(files, 1)]
-    out.write_text(json.dumps({"build": build, "subagents": subagents}, indent=1))
+    spec = {"build": BUILD, "subagents": subagents}
+    out.write_text(json.dumps(spec, indent=1))
+
+
+def derive(trace: Path, out: Path, drop: list[str]) -> None:
+    """A smaller-diff copy of a trace: the same steps minus every Edit/Write in the dropped crates."""
+    spec = json.loads(trace.read_text())
+    prefixes = [f"crates/{d}/" for d in drop]
+    dropped = lambda step: step["tool"] in ("Edit", "Write") and step["input"]["file_path"].startswith(tuple(prefixes))
+    for sub in spec["subagents"]:
+        sub["steps"] = [step for step in sub["steps"] if not dropped(step)]
+    out.write_text(json.dumps(spec, indent=1))
 
 
 ARMS = {
+    # The root is built, but target/ is gitignored, so each worktree starts with an empty one.
     "git": {"sccache": False, "fuse": False},
-    "git-sccache": {"sccache": True, "fuse": False},
-    # sccache refuses incremental compiles, so this is git with every crate cacheable.
-    "git-sccache-noinc": {"sccache": True, "fuse": False, "env": {"CARGO_INCREMENTAL": "0"}},
-    "fuse": {"sccache": True, "fuse": True},
+    # sccache refuses incremental compiles, so incremental is off to make every crate cacheable.
+    "git-sccache": {"sccache": True, "fuse": False, "env": {"CARGO_INCREMENTAL": "0"}},
+    # Forks inherit the root's target/, so sccache never gets a hit here.
+    "fuse": {"sccache": False, "fuse": True},
+    # The same with incremental compilation off, as in git-sccache: no incremental caches to write.
+    "fuse-noinc": {"sccache": False, "fuse": True, "env": {"CARGO_INCREMENTAL": "0"}},
 }
 WT = Path("/work/wt")
 STORE = Path("/work/store")
@@ -123,7 +146,19 @@ MOUNT = Path("/mnt/trees")
 SCCACHE = Path("/work/sccache")
 TREESFS = ["treesfs"]
 MOUNT_TIMEOUT = 30
-FILE_OPS = FILE_TOOLS | {"git", "bash"}
+FILE_OPS = FILE_TOOLS | {"bash"}
+RUSTC_COUNT = Path(__file__).resolve().parent / "rustc-count"
+RUSTC_LOGS = Path("/tmp/rustc-count")
+
+
+def rustc_log(phase: str) -> Path:
+    """Where rustc-count logs one crate name per compile: one file for setup, one per subagent."""
+    return RUSTC_LOGS / f"{phase}.log"
+
+
+def rustc_calls(phase: str) -> int:
+    log = rustc_log(phase)
+    return len(log.read_text().splitlines()) if log.exists() else 0
 
 _treesfs: subprocess.Popen | None = None
 
@@ -168,15 +203,15 @@ def unmount() -> None:
 
 
 def setup(arm: str, repo: Path, build: str, names: list[str] = ()) -> tuple[Path, dict[str, str]]:
+    """Prepare the root, untimed: build it."""
     root = MOUNT if ARMS[arm]["fuse"] else repo
     workspaces = [root / name if ARMS[arm]["fuse"] else WT / name for name in names]
-    env = {}
+    env = {"RUSTC_WRAPPER": str(RUSTC_COUNT), "RUSTC_COUNT_LOG": str(rustc_log("setup")), **ARMS[arm].get("env", {})}
     if ARMS[arm]["sccache"]:
-        env = {
-            "RUSTC_WRAPPER": "sccache",
+        env |= {
+            "RUSTC_COUNT_INNER": "sccache",
             "SCCACHE_DIR": str(SCCACHE),
             "SCCACHE_BASEDIRS": ":".join(map(str, [*workspaces, root])),
-            **ARMS[arm].get("env", {}),
         }
     if not ARMS[arm]["fuse"]:
         shell(repo, build, env)
@@ -198,6 +233,7 @@ def create_workspace(arm: str, root: Path, name: str) -> Path:
 
 def run_subagent(arm: str, root: Path, sub: dict, build: str, env: dict, barrier, queue) -> None:
     try:
+        env = {**env, "RUSTC_COUNT_LOG": str(rustc_log(sub["name"]))}
         barrier.wait()
         start = time.perf_counter()
         ws = create_workspace(arm, root, sub["name"])
@@ -218,6 +254,7 @@ def run_subagent(arm: str, root: Path, sub: dict, build: str, env: dict, barrier
             "build_s": by_tool("build") + by_tool("cargo"),
             "run_s": by_tool("run"),
             "git_s": by_tool("git"),
+            "rustc_calls": rustc_calls(sub["name"]),
             "total_s": end - start,
             "ops": ops,
         })
@@ -237,16 +274,43 @@ def _hide_forks(root: Path, names: list[str]) -> None:
         f.writelines(f"/{name}/\n" for name in names)
 
 
+def _cgroup_counters() -> dict[str, int]:
+    """Container CPU (µs) and block I/O (bytes) counters; diff two of these to get one phase's usage.
+    Flushes dirty pages first, so writes still in the page cache are counted in the phase that made them."""
+    os.sync()
+    cpu = dict(line.split() for line in (_cgroup("cpu.stat") or "").splitlines())
+    io = {"rbytes": 0, "wbytes": 0}
+    for line in (_cgroup("io.stat") or "").splitlines():
+        for field in line.split()[1:]:
+            key, _, value = field.partition("=")
+            if key in io:
+                io[key] += int(value)
+    return {**{k: int(cpu[k]) for k in ("usage_usec", "user_usec", "system_usec") if k in cpu}, **io}
+
+
+def _treesfs_usage() -> dict[str, float] | None:
+    """CPU seconds and peak RSS of the treesfs daemon (FUSE overhead, apart from rustc's)."""
+    if _treesfs is None:
+        return None
+    proc = Path(f"/proc/{_treesfs.pid}")
+    fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+    tick = os.sysconf("SC_CLK_TCK")
+    hwm = next(line.split()[1] for line in (proc / "status").read_text().splitlines() if line.startswith("VmHWM:"))
+    return {"user_s": int(fields[11]) / tick, "system_s": int(fields[12]) / tick, "rss_peak": int(hwm) * 1024}
+
+
+def _delta(after: dict, before: dict) -> dict:
+    return {k: after[k] - before[k] for k in after if k in before}
+
+
 def _anon_bytes() -> int:
     stat = _cgroup("memory.stat") or ""
     return next((int(line.split()[1]) for line in stat.splitlines() if line.startswith("anon ")), 0)
 
 
-def _sample_peak(stop: threading.Event, peak: dict[str, int], disk: bool) -> None:
+def _sample_peak(stop: threading.Event, peak: dict[str, int]) -> None:
     while not stop.wait(2):
         peak["anon"] = max(peak["anon"], _anon_bytes())
-        if disk:
-            peak["disk"] = max(peak["disk"], du_bytes(WT))
 
 
 def sccache_stats(env: dict, zero: bool = False) -> dict:
@@ -258,11 +322,29 @@ def sccache_stats(env: dict, zero: bool = False) -> dict:
     return stats
 
 
+def _collect(procs: list, queue) -> list[dict]:
+    """One result per subagent process; an error entry for any that exits without one."""
+    results, pending = [], {p.name: p for p in procs}
+    while len(results) < len(procs):
+        try:
+            result = queue.get(timeout=5)
+            results.append(result)
+            pending.pop(result["name"], None)
+        except Empty:
+            for name, p in list(pending.items()):
+                if not p.is_alive() and queue.empty():
+                    results.append({"name": name, "error": f"exited with code {p.exitcode} and no result"})
+                    pending.pop(name)
+    return results
+
+
 def replay(arm: str, trace: Path, out: Path, repo: Path = Path("/work/ra")) -> dict:
     spec = json.loads(trace.read_text())
     fuse, sccache = ARMS[arm]["fuse"], ARMS[arm]["sccache"]
     try:
         subs = spec["subagents"]
+        shutil.rmtree(RUSTC_LOGS, ignore_errors=True)
+        RUSTC_LOGS.mkdir(parents=True)
         setup_start = time.perf_counter()
         root, env = setup(arm, repo, spec["build"], [sub["name"] for sub in subs])
         setup_s = time.perf_counter() - setup_start
@@ -273,21 +355,24 @@ def replay(arm: str, trace: Path, out: Path, repo: Path = Path("/work/ra")) -> d
         store_before = store_bytes() if fuse else 0
         sccache_before = du_bytes(SCCACHE)
         memory_peak_setup = _cgroup("memory.peak")
-        stop, peak = threading.Event(), {"disk": 0, "anon": _anon_bytes()}
-        sampler = threading.Thread(target=_sample_peak, args=(stop, peak, not fuse), daemon=True)
-        barrier, queue = multiprocessing.Barrier(len(subs)), multiprocessing.Queue()
+        stop, peak = threading.Event(), {"anon": _anon_bytes()}
+        sampler = threading.Thread(target=_sample_peak, args=(stop, peak), daemon=True)
+        counters_before, treesfs_before = _cgroup_counters(), _treesfs_usage()
+        barrier, queue = multiprocessing.Barrier(len(subs), timeout=600), multiprocessing.Queue()
         procs = [
-            multiprocessing.Process(target=run_subagent, args=(arm, root, sub, spec["build"], env, barrier, queue))
+            multiprocessing.Process(target=run_subagent, args=(arm, root, sub, spec["build"], env, barrier, queue), name=sub["name"])
             for sub in subs
         ]
         for p in procs:
             p.start()
         sampler.start()
-        results = [queue.get() for _ in procs]
+        results = _collect(procs, queue)
         for p in procs:
             p.join()
         stop.set()
         sampler.join()
+        counters_timed = _delta(_cgroup_counters(), counters_before)
+        treesfs_after = _treesfs_usage()
         ops_timed = dump_stats(root, Path("/tmp/treesfs-ops-timed.json")) if fuse else None
         sccache_timed = sccache_stats(env) if sccache else None
         errors = [f"{r['name']}: {r['error']}" for r in results if "error" in r]
@@ -296,6 +381,7 @@ def replay(arm: str, trace: Path, out: Path, repo: Path = Path("/work/ra")) -> d
         final = du_bytes(WT) if not fuse else None
         result = {
             "arm": arm,
+            "treesfs_block_size": int(os.environ.get("TREES_BLOCK_SIZE", 32768)) if fuse else None,
             "trace": str(trace),
             "cpus": os.cpu_count(),
             "mem_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"),
@@ -304,14 +390,19 @@ def replay(arm: str, trace: Path, out: Path, repo: Path = Path("/work/ra")) -> d
             "setup_s": setup_s,
             "total_s": max(r["end"] for r in results) - min(r["start"] for r in results),
             "subagents": sorted(results, key=lambda r: r["name"]),
+            "rustc_calls": {"setup": rustc_calls("setup"), "timed": sum(r["rustc_calls"] for r in results)},
             "disk": {
                 "workspaces_final": final,
-                "workspaces_peak": None if fuse else max(peak["disk"], final),
                 "store_growth": store_bytes() - store_before if fuse else None,
                 "sccache_growth": du_bytes(SCCACHE) - sccache_before if sccache else None,
             },
             "treesfs_ops": {"setup": ops_setup, "timed": ops_timed} if fuse else None,
             "sccache_stats": {"setup": sccache_setup, "timed": sccache_timed} if sccache else None,
+            "cgroup_timed": counters_timed,
+            "treesfs_process": None if not fuse else {
+                **_delta(treesfs_after, treesfs_before),
+                "rss_peak": treesfs_after["rss_peak"],
+            },
             "memory": {
                 "anon_peak": max(peak["anon"], _anon_bytes()),
                 "cgroup_peak_setup": None if memory_peak_setup is None else int(memory_peak_setup),
@@ -334,7 +425,8 @@ def _stat(values: list[float], digits: int = 1) -> str:
 
 
 def _per_sub(runs: list[dict], key: str) -> list[float]:
-    return [v for r in runs for sub in r["subagents"] for v in (sub[key] if isinstance(sub[key], list) else [sub[key]])]
+    values = lambda sub: sub.get(key, [])
+    return [v for r in runs for sub in r["subagents"] for v in (values(sub) if isinstance(values(sub), list) else [values(sub)])]
 
 
 def _disk(r: dict, key: str) -> float | None:
@@ -357,27 +449,33 @@ def summarize(results: Path) -> str:
     lines = [
         f"Limits (cpu.max, memory.max): {limits}",
         "",
-        "Times in seconds (build/run/edit/create are per subagent), sizes in GB. Median [min–max].",
-        "Disk is worktree size for git arms and store growth for fuse. Memory is the container's",
-        "peak anonymous memory (RAM needed) and peak total including page cache.",
+        "Times in seconds (build/run/edit/git/create are per subagent), sizes in GB. Median [min–max].",
+        "The rest cover the timed phase, all agents together: rustc is crates compiled (rustc-count",
+        "wrapper); CPU is container CPU time; written is block I/O written; disk is worktree size",
+        "for git arms and store growth for fuse; mem peak is peak anonymous memory (RAM needed).",
         "",
-        "| arm | runs | setup (untimed root build) | total | build | run | edit | create | disk peak | disk final | sccache | mem peak | mem+cache peak |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| arm | runs | setup (untimed root build) | total | build | run | edit | git | create | rustc | CPU (s) | written | disk | sccache | mem peak |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for arm in arms:
         rs = runs[arm]
         cells = [
             _stat([r["setup_s"] for r in rs if "setup_s" in r]),
             _stat([r["total_s"] for r in rs]),
-            *(_stat(_per_sub(rs, k)) for k in ("build_s", "run_s", "edit_s", "create_s")),
-            _gb(rs, lambda r: None if (d := _disk(r, "workspaces_peak")) is None else d * GB),
+            *(_stat(_per_sub(rs, k)) for k in ("build_s", "run_s", "edit_s", "git_s", "create_s")),
+            _stat([r["rustc_calls"]["timed"] for r in rs if "rustc_calls" in r], 0),
+            _stat([r["cgroup_timed"]["usage_usec"] / 1e6 for r in rs if "usage_usec" in r.get("cgroup_timed", {})], 0),
+            _gb(rs, lambda r: r.get("cgroup_timed", {}).get("wbytes")),
             _gb(rs, lambda r: None if (d := _disk(r, "workspaces_final")) is None else d * GB),
             _gb(rs, lambda r: r["disk"]["sccache_growth"]),
             _gb(rs, lambda r: r.get("memory", {}).get("anon_peak")),
-            _gb(rs, lambda r: r.get("memory", {}).get("cgroup_peak")),
         ]
         lines.append(f"| {arm} | {len(rs)} | " + " | ".join(cells) + " |")
     fuse_runs = [r for r in runs.get("fuse", []) if r.get("treesfs_ops")]
+    daemon = [r["treesfs_process"] for r in fuse_runs if r.get("treesfs_process")]
+    if daemon:
+        lines += ["", f"treesfs daemon, timed phase: CPU {_stat([d['user_s'] + d['system_s'] for d in daemon])} s "
+                      f"(system {_stat([d['system_s'] for d in daemon])} s), peak RSS {_stat([d['rss_peak'] / GB for d in daemon], 2)} GB"]
     if fuse_runs:
         lines += ["", "treesfs operations, timed phase (median over runs; times in seconds, summed over calls)", "",
                   "| op | calls | held | lock wait | held per call (µs) |", "|---|---|---|---|---|"]
@@ -415,24 +513,33 @@ def main() -> None:
     p.add_argument("session_dir", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--fixture", default=str(Path.home() / "ra-fixture"))
+    p = sub.add_parser("derive")
+    p.add_argument("trace", type=Path)
+    p.add_argument("out", type=Path)
+    p.add_argument("--drop", nargs="+", required=True, metavar="PATH",
+                   help="crates (syntax) whose edits to remove")
     p = sub.add_parser("replay")
     p.add_argument("--arm", choices=ARMS, required=True)
     p.add_argument("--trace", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--repo", type=Path, default=Path("/work/ra"))
     p = sub.add_parser("report")
-    p.add_argument("results", type=Path, nargs="?", default=Path(__file__).parent / "results")
+    p.add_argument("results", type=Path, nargs="?", default=Path(__file__).parent / "results" / "24g-32k")
     args = parser.parse_args()
     match args.cmd:
         case "extract":
             extract(args.session_dir, args.out, fixture=args.fixture)
+        case "derive":
+            derive(args.trace, args.out, args.drop)
         case "replay":
             try:
                 replay(args.arm, args.trace, args.out, args.repo)
             except ReplayError as err:
                 sys.exit(f"replay failed: {err}")
         case "report":
-            print(summarize(args.results))
+            report = summarize(args.results)
+            (args.results / "report.txt").write_text(report + "\n")
+            print(report)
 
 
 if __name__ == "__main__":

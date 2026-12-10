@@ -1,3 +1,6 @@
 target/
-benchmarking/results*/
 __pycache__/
+
+# Benchmark output: raw replay results, logs and exploratory per-folder plots.
+# The paper's charts live in benchmarking/charts/ and are tracked.
+benchmarking/results/
