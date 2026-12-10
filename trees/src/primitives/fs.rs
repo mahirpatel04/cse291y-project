@@ -7,7 +7,7 @@ use std::ops::{Deref, DerefMut, Range};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use fuser::{
@@ -64,7 +64,19 @@ pub struct VirtualIno(u64);
 
 pub type SnapshotID = u64;
 
-const BLOCK_SIZE: u64 = 4096;
+// Block size, from TREES_BLOCK_SIZE (bytes; a power of two, at least 4 KiB), 32 KiB by default.
+// A FUSE read is up to 128 KiB and costs one pread per block, so 32 KiB blocks read it in 4.
+// The store is recreated on every mount, so the size only has to stay fixed for one mount.
+fn block_size() -> u64 {
+    static SIZE: OnceLock<u64> = OnceLock::new();
+    *SIZE.get_or_init(|| match std::env::var("TREES_BLOCK_SIZE") {
+        Ok(v) => match v.parse::<u64>() {
+            Ok(n) if n >= 4096 && n.is_power_of_two() => n,
+            _ => panic!("TREES_BLOCK_SIZE must be a power of two of at least 4096, got {v:?}"),
+        },
+        Err(_) => 32 * 1024,
+    })
+}
 const NAME_MAX: usize = 255;
 const TTL: Duration = Duration::from_secs(1);
 const THREADS: usize = 4;
@@ -208,7 +220,7 @@ fn new_attr(kind: FileType, perm: u16, owner: Owner, rdev: u32) -> FileAttr {
         uid: owner.uid,
         gid: owner.gid,
         rdev,
-        blksize: BLOCK_SIZE as u32,
+        blksize: block_size() as u32,
         flags: 0,
     }
 }
@@ -280,8 +292,8 @@ impl Store {
         Ok(self.file.read_exact_at(buf, block.offset + within)?)
     }
 
-    fn write(&self, block: &Block, data: &[u8]) -> Result<()> {
-        Ok(self.file.write_all_at(data, block.offset)?)
+    fn write(&self, block: &Block, within: u64, data: &[u8]) -> Result<()> {
+        Ok(self.file.write_all_at(data, block.offset + within)?)
     }
 
     fn block(&self, len: u64) -> Block {
@@ -432,15 +444,15 @@ struct Span {
 
 fn spans(offset: u64, len: usize) -> impl Iterator<Item = Span> {
     let end = offset + len as u64;
-    let first = offset / BLOCK_SIZE;
+    let first = offset / block_size();
     let last = match len {
         0 => first,
-        _ => end.div_ceil(BLOCK_SIZE),
+        _ => end.div_ceil(block_size()),
     };
     (first..last).map(move |index| {
-        let block_start = index * BLOCK_SIZE;
+        let block_start = index * block_size();
         let start = offset.max(block_start);
-        let stop = end.min(block_start + BLOCK_SIZE);
+        let stop = end.min(block_start + block_size());
         Span {
             index: index as usize,
             within: start - block_start,
@@ -450,15 +462,21 @@ fn spans(offset: u64, len: usize) -> impl Iterator<Item = Span> {
 }
 
 fn write_block(store: &Store, slot: &mut Option<Arc<Block>>, within: u64, chunk: &[u8]) -> Result<()> {
-    let mut buf = vec![0; BLOCK_SIZE as usize];
+    // A block only this file holds already has every byte written, so write just the changed range.
+    // A shared block (after a fork) is copied below, and a new one may reuse a freed range, so both
+    // are written whole: the old contents or zeros around the chunk.
+    if let Some(block) = slot.as_mut().and_then(Arc::get_mut) {
+        return store.write(block, within, chunk);
+    }
+    let mut buf = vec![0; block_size() as usize];
     match slot {
-        Some(block) if (chunk.len() as u64) < BLOCK_SIZE => store.read(block, 0, &mut buf)?,
+        Some(block) if (chunk.len() as u64) < block_size() => store.read(block, 0, &mut buf)?,
         _ => (),
     }
     let start = within as usize;
     buf[start..start + chunk.len()].copy_from_slice(chunk);
-    let block = slot.get_or_insert_with(|| Arc::new(store.block(BLOCK_SIZE)));
-    store.write(Arc::make_mut(block), &buf)
+    let block = slot.get_or_insert_with(|| Arc::new(store.block(block_size())));
+    store.write(Arc::make_mut(block), 0, &buf)
 }
 
 #[derive(Default)]
@@ -575,7 +593,7 @@ impl State {
     fn write_data(&self, vino: &Vino, offset: u64, data: &[u8]) -> Result<()> {
         let end = offset.checked_add(data.len() as u64).ok_or(Errno::EFBIG)?;
         vino.update(|inode| {
-            let needed = inode.blocks.len().max(end.div_ceil(BLOCK_SIZE) as usize);
+            let needed = inode.blocks.len().max(end.div_ceil(block_size()) as usize);
             inode.blocks.resize(needed, None);
             for span in spans(offset, data.len()) {
                 let chunk = &data[span.range];
@@ -591,11 +609,11 @@ impl State {
 
     fn truncate(&self, vino: &Vino, size: u64) -> Result<()> {
         vino.update(|inode| {
-            inode.blocks.truncate(size.div_ceil(BLOCK_SIZE) as usize);
-            let tail = size % BLOCK_SIZE;
-            match inode.blocks.get_mut((size / BLOCK_SIZE) as usize) {
+            inode.blocks.truncate(size.div_ceil(block_size()) as usize);
+            let tail = size % block_size();
+            match inode.blocks.get_mut((size / block_size()) as usize) {
                 Some(slot) if tail > 0 && slot.is_some() => {
-                    let zeros = vec![0; (BLOCK_SIZE - tail) as usize];
+                    let zeros = vec![0; (block_size() - tail) as usize];
                     write_block(&self.store, slot, tail, &zeros)?
                 }
                 _ => (),
@@ -624,8 +642,8 @@ impl State {
         let bytes = postcard::to_allocvec(&dir).map_err(|_| Errno::EIO)?;
         vino.update(|inode| {
             inode.entries = entries;
-            inode.blocks.resize(bytes.len().div_ceil(BLOCK_SIZE as usize), None);
-            for (slot, chunk) in inode.blocks.iter_mut().zip(bytes.chunks(BLOCK_SIZE as usize)) {
+            inode.blocks.resize(bytes.len().div_ceil(block_size() as usize), None);
+            for (slot, chunk) in inode.blocks.iter_mut().zip(bytes.chunks(block_size() as usize)) {
                 write_block(&self.store, slot, 0, chunk)?;
             }
             let now = SystemTime::now();
@@ -1376,7 +1394,7 @@ mod tests {
 
     #[test]
     fn cow_truncate() {
-        let (len, cut) = (5 * BLOCK_SIZE / 2, 3 * BLOCK_SIZE / 2);
+        let (len, cut) = (5 * block_size() / 2, 3 * block_size() / 2);
         let data: Vec<u8> = (0..len).map(|i| (i % 251 + 1) as u8).collect();
         let (mut fixture, parent, child) = Fixture::forked(&data);
         let state = &mut fixture.state;
@@ -1388,17 +1406,17 @@ mod tests {
         assert_eq!(state.read(child, 0, u32::MAX).unwrap(), child_expected);
         assert_eq!(state.read(parent, 0, u32::MAX).unwrap(), data);
 
-        state.set_attr(parent, None, None, None, Some(BLOCK_SIZE / 2), None, None).unwrap();
+        state.set_attr(parent, None, None, None, Some(block_size() / 2), None, None).unwrap();
         state.set_attr(parent, None, None, None, Some(len), None, None).unwrap();
         let mut parent_expected = data.clone();
-        parent_expected[(BLOCK_SIZE / 2) as usize..].fill(0);
+        parent_expected[(block_size() / 2) as usize..].fill(0);
         assert_eq!(state.read(parent, 0, u32::MAX).unwrap(), parent_expected);
         assert_eq!(state.read(child, 0, u32::MAX).unwrap(), child_expected);
     }
 
     #[test]
     fn cow_shares_blocks() {
-        let data: Vec<u8> = (0..10 * BLOCK_SIZE).map(|i| (i % 251 + 1) as u8).collect();
+        let data: Vec<u8> = (0..10 * block_size()).map(|i| (i % 251 + 1) as u8).collect();
         let (mut fixture, parent, child) = Fixture::forked(&data);
         let state = &mut fixture.state;
         let offsets = |state: &State, ino: INodeNo| -> Vec<Option<u64>> {
@@ -1410,8 +1428,8 @@ mod tests {
         assert_eq!(offsets(state, child), shared);
 
         let before = end(state);
-        state.write(child, 3 * BLOCK_SIZE + 7, b"x").unwrap();
-        assert_eq!(end(state) - before, BLOCK_SIZE);
+        state.write(child, 3 * block_size() + 7, b"x").unwrap();
+        assert_eq!(end(state) - before, block_size());
         assert_eq!(offsets(state, parent), shared);
         let written = offsets(state, child);
         let changed: Vec<usize> = (0..shared.len()).filter(|&index| written[index] != shared[index]).collect();
@@ -1450,9 +1468,9 @@ mod tests {
     const NAMES: [&str; 2] = ["a", "b"];
 
     fn op() -> impl Strategy<Value = Op> {
-        let span = 3 * BLOCK_SIZE;
+        let span = 3 * block_size();
         prop_oneof![
-            4 => (any::<Index>(), any::<Index>(), 0..span, vec(1..=u8::MAX, 1..2 * BLOCK_SIZE as usize))
+            4 => (any::<Index>(), any::<Index>(), 0..span, vec(1..=u8::MAX, 1..2 * block_size() as usize))
                 .prop_map(|(tree, file, offset, data)| Op::Write { tree, file, offset, data }),
             2 => (any::<Index>(), any::<Index>(), 0..span)
                 .prop_map(|(tree, file, size)| Op::Truncate { tree, file, size }),
